@@ -80,10 +80,10 @@ void main() {
   col += vec3(1.0, 0.86, 0.62) * smoothstep(0.11, 0.0, sunDist) * 0.75;
 
   // Stars thicken toward the zenith and turn slowly overhead.
-  vec2 grid = floor(vec2((azim + 3.14159) * 46.0, (elev + 1.5708) * 46.0));
+  vec2 grid = floor(vec2((azim + 3.14159) * 380.0, (elev + 1.5708) * 380.0));
   float seed = hash(grid);
   float twinkle = 0.5 + 0.5 * sin(u_time * 1.6 + seed * 60.0);
-  float stars = step(0.978, seed) * smoothstep(0.56, 0.92, h) * (0.35 + 0.65 * twinkle);
+  float stars = step(0.988, seed) * smoothstep(0.56, 0.92, h) * (0.35 + 0.65 * twinkle);
   col += vec3(0.86, 0.93, 1.0) * stars;
 
   gl_FragColor = vec4(col, 1.0);
