@@ -1,199 +1,191 @@
-// Boot and the one loop. Input is read every frame, the rules advance in fixed 1/60 s steps, and
-// the renderer paints whatever is there. `?seed=N` fixes the sky; `?shot=start|play|build|end`
-// stages that scene, paints it and sets window.__shotReady for a screenshot.
+// Boot and the one loop: build the world from the seed, wire input, HUD, sound and renderer, then
+// step the rules at a fixed 60 Hz and paint. Modes are title, play, paused, won and lost.
+//
+// ?seed=N picks the world. ?shot=start|play|build|end stages a screenshot scene instead of the live
+// loop, paints it and sets window.__shotReady (the hand-in pattern).
 import { STEP } from './config.js';
 import { createAudio } from './audio.js';
-import { createGame, MODE_LOST, MODE_PAUSED, MODE_PLAY, MODE_WON } from './game.js';
+import { createGame, MODE } from './game.js';
 import { createHud } from './hud.js';
 import { createInput } from './input.js';
-import { buildMesh } from './mesher.js';
-import { createRenderer } from './render.js';
+import { createRenderer } from './renderer.js';
+import { createWorld } from './world.js';
 import { stageShot } from './shots.js';
 
-const MAX_FRAME = 0.1;
 const params = new URLSearchParams(window.location.search);
-const shotName = params.get('shot');
+const shot = params.get('shot');
 const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
+const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 1e9);
 
 const canvas = document.getElementById('game');
-const hud = createHud();
+const world = createWorld(seed);
 const audio = createAudio();
+const game = createGame(world, audio);
+const hud = createHud();
 const renderer = createRenderer(canvas);
 const input = createInput(canvas);
 
-let flipsCued = 0;
-const game = createGame(seed, {
-  sound: (name) => {
-    if (typeof audio[name] === 'function') audio[name]();
-  },
-  toast: (text) => hud.toast(text),
-  flipCue: () => {
-    flipsCued += 1;
-    hud.flipCue();
-  },
-});
+const normalize = (v) => {
+  const len = Math.hypot(v[0], v[1], v[2]) || 1;
+  return [v[0] / len, v[1] / len, v[2] / len];
+};
 
-let lastVersion = -1;
-// A handle for local play-testing from the console (and for the headless checks).
-window.__skyfall = game;
-
-/** Rebuild and upload the isle mesh whenever the world's blocks have changed. */
-function syncMesh() {
-  if (game.world.version === lastVersion) return;
-  lastVersion = game.world.version;
-  renderer.uploadMesh(buildMesh(game.world));
+/** A slow drift around the archipelago for the title card and the win card. */
+function orbitCamera(seconds) {
+  const target = [59, 45, 46];
+  const angle = -2.42 + (shot ? 0 : seconds * 0.045);
+  const radius = 30;
+  const eye = [
+    target[0] + Math.cos(angle) * radius,
+    76 + (shot ? 0 : Math.sin(seconds * 0.6) * 1.5),
+    target[2] + Math.sin(angle) * radius,
+  ];
+  const forward = normalize([target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]]);
+  return { eye, forward, up: [0, 1, 0], fov: 1.1 };
 }
 
-/** Paint one frame of whatever the game currently holds. */
-function paint(time) {
-  const { camera, player, run } = game;
-  renderer.draw({
-    time,
+function resize() {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  renderer.setSize(window.innerWidth * dpr, window.innerHeight * dpr);
+}
+window.addEventListener('resize', resize);
+resize();
+
+let shotOrbit = false;
+
+function scene(now) {
+  const run = game.run;
+  const mode = run.mode;
+  let camera;
+  if (shot ? shotOrbit : mode === MODE.TITLE) camera = orbitCamera(now / 1000);
+  else camera = game.camera();
+
+  const showBody = run.view === 'third';
+  return {
+    world,
     camera,
-    shards: game.shards.list,
     particles: game.particles,
-    avatar: camera.thirdPerson && run.mode !== 'title'
-      ? { x: player.body.x, y: player.body.y, z: player.body.z, yaw: camera.yaw + Math.PI }
-      : null,
-  });
+    sparkles: game.sparkles,
+    avatar: {
+      show: showBody,
+      x: game.player.pos.x,
+      y: game.player.pos.y,
+      z: game.player.pos.z,
+      yaw: run.yaw + Math.PI,
+      flipped: run.pull < 0,
+    },
+    highlight: mode === MODE.PLAY || shot ? game.target : null,
+    time: now / 1000,
+  };
 }
 
-/* ---------- Normal play ---------- */
-
-function beginRun() {
-  hud.hideEnd();
-  game.reset();
-  game.start();
-  hud.showGame();
+function restart() {
   audio.unlock();
-  flipsCued = 0;
-  lastVersion = -1;
-  if (!shotName) input.requestLock();
+  game.reset();
+  game.run.mode = MODE.PLAY;
+  input.clear();
+  hud.update(game);
+  if (!input.isLocked()) input.requestLock();
 }
 
-function finishRun() {
-  const won = game.run.mode === MODE_WON;
-  hud.showEnd(won ? 'won' : 'lost', game.run, game.shards.count());
-  input.exitLock();
-}
-
-function handlePause() {
-  if (game.run.mode === MODE_PLAY && !input.locked) {
-    game.run.mode = MODE_PAUSED;
-    hud.showPause();
+document.addEventListener('mousedown', () => {
+  if (shot) return;
+  audio.unlock();
+  if (game.run.mode === MODE.TITLE) {
+    restart();
+  } else if (game.run.mode === MODE.PAUSED) {
+    game.run.mode = MODE.PLAY;
+    input.requestLock();
   }
-}
-
-function resume() {
-  if (game.run.mode !== MODE_PAUSED) return;
-  input.requestLock();
-  game.run.mode = MODE_PLAY;
-  hud.hidePause();
-}
-
-function onStageClick() {
-  if (shotName) return;
-  const mode = game.run.mode;
-  if (mode === 'title' || mode === MODE_WON || mode === MODE_LOST) beginRun();
-  else if (mode === MODE_PAUSED) resume();
-  else if (!input.locked) input.requestLock();
-}
-
-document.getElementById('startBtn').addEventListener('click', (event) => {
-  event.stopPropagation();
-  if (!shotName) beginRun();
 });
-document.getElementById('restartBtn').addEventListener('click', (event) => {
-  event.stopPropagation();
-  if (!shotName) beginRun();
-});
+
+let hadLock = false;
 document.addEventListener('pointerlockchange', () => {
-  if (shotName) return;
-  if (input.locked && game.run.mode === MODE_PAUSED) {
-    game.run.mode = MODE_PLAY;
-    hud.hidePause();
+  if (document.pointerLockElement === canvas) {
+    hadLock = true;
   } else {
-    handlePause();
+    if (hadLock && game.run.mode === MODE.PLAY) game.run.mode = MODE.PAUSED;
+    hadLock = false;
   }
-});
-document.getElementById('stage').addEventListener('mousedown', (event) => {
-  if (event.target.closest('button')) return;
-  onStageClick();
-});
-window.addEventListener('keydown', (event) => {
-  if (shotName) return;
-  if (event.code === 'Enter' && (game.run.mode === 'title' || game.run.mode === MODE_WON || game.run.mode === MODE_LOST)) {
-    beginRun();
-  }
-});
-document.addEventListener('visibilitychange', () => {
-  if (!shotName && document.hidden) handlePause();
 });
 
-let accumulator = 0;
+window.addEventListener('keydown', (event) => {
+  if (event.code === 'Escape' && game.run.mode === MODE.PLAY && !input.isLocked()) {
+    game.run.mode = MODE.PAUSED;
+  }
+});
+
+function runShot(name) {
+  shotOrbit = stageShot(name, game).orbit;
+  hud.update(game);
+  let painted = 0;
+  function paint() {
+    const now = performance.now();
+    renderer.draw(scene(now));
+    painted += 1;
+    if (painted < 3) requestAnimationFrame(paint);
+    else window.__shotReady = true;
+  }
+  requestAnimationFrame(paint);
+}
+
 let last = performance.now();
+let acc = 0;
 
 function frame(now) {
   requestAnimationFrame(frame);
-  const delta = Math.min((now - last) / 1000, MAX_FRAME);
+  const dt = Math.min(0.25, (now - last) / 1000);
   last = now;
-  syncMesh();
+  input.setActive(game.run.mode === MODE.PLAY);
+  const look = input.look();
 
-  const controls = input.consume();
-  game.look(controls.lookX, controls.lookY);
-
-  if (controls.restart && game.run.mode !== 'title') beginRun();
-  if (controls.toggleView) {
-    game.camera.thirdPerson = !game.camera.thirdPerson;
-    hud.toast(game.camera.thirdPerson ? 'Third person' : 'First person');
-  }
-
-  accumulator += delta;
-  let mode = game.run.mode;
-  while (accumulator >= STEP) {
-    game.step(STEP, controls);
-    accumulator -= STEP;
-    if (mode === MODE_PLAY && game.run.mode !== MODE_PLAY) {
-      mode = game.run.mode;
-      finishRun();
+  if (input.takeAction('restart')) {
+    restart();
+  } else if (game.run.mode === MODE.PLAY) {
+    game.look(look.dx, look.dy);
+    if (input.takeAction('view')) game.toggleView();
+    for (let i = 1; i <= 4; i += 1) {
+      if (input.keys.has(`Digit${i}`)) game.selectSlot(i - 1);
     }
-  }
-  if (game.run.mode === MODE_PAUSED) accumulator = 0;
+    const wheel = input.takeSlotDelta();
+    if (wheel) game.cycleSlot(Math.sign(wheel));
 
-  hud.update(game.run, game.shards.count());
-  paint(now / 1000);
-}
-
-/* ---------- Screenshot scenes ---------- */
-
-function runShot(name) {
-  const shown = stageShot(name, game);
-  if (shown === 'title') {
-    hud.showTitle();
-  } else if (shown === 'won' || shown === 'lost') {
-    hud.showEnd(shown, game.run, game.shards.count());
+    acc += dt;
+    let guard = 0;
+    while (acc >= STEP && guard < 6) {
+      game.step(STEP, input);
+      acc -= STEP;
+      guard += 1;
+    }
+  } else if (game.run.mode === MODE.PAUSED) {
+    if (input.takeAction('view')) game.toggleView();
   } else {
-    hud.showGame();
-    hud.update(game.run, game.shards.count());
+    game.updateSparkles(now / 1000);
+    acc = 0;
   }
-  lastVersion = -1;
-  let painted = 0;
-  function shotFrame(now) {
-    requestAnimationFrame(shotFrame);
-    syncMesh();
-    paint(now / 1000);
-    hud.update(game.run, game.shards.count());
-    painted += 1;
-    if (painted >= 3) window.__shotReady = true;
-  }
-  requestAnimationFrame(shotFrame);
+
+  hud.update(game);
+  renderer.draw(scene(now));
 }
 
-if (shotName) {
-  runShot(shotName);
-} else {
-  game.reset();
-  hud.showTitle();
-  requestAnimationFrame(frame);
-}
+window.__skyfall = {
+  game,
+  input,
+  renderer,
+  state: () => ({
+    mode: game.run.mode,
+    shards: game.run.shards,
+    flipIn: game.run.flipIn,
+    pull: game.run.pull,
+    pos: { ...game.player.pos },
+    grounded: game.player.grounded,
+    slot: game.run.slot,
+    view: game.run.view,
+    counts: { ...game.run.counts },
+    target: game.target ? { ...game.target } : null,
+    particles: game.particles.length,
+  }),
+};
+
+if (shot) runShot(shot);
+else requestAnimationFrame(frame);

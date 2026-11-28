@@ -4,300 +4,178 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Skyfall Isles</title>
+<link rel="icon" href="data:,">
 <style>
   :root {
-    --ink: #f4f1ff;
-    --muted: #b7b0d6;
-    --violet: #8a6bff;
-    --cyan: #5fe3d0;
-    --amber: #ffb35c;
-    --rose: #ff7a92;
-    --panel: rgba(14, 12, 34, 0.62);
-    --edge: rgba(180, 160, 255, 0.32);
+    --ink: #eaf6ff;
+    --dim: #9fb3c8;
+    --cyan: #5ce1e6;
+    --gold: #ffd66b;
+    --moss: #8ee06a;
+    --panel: rgba(9, 15, 34, 0.72);
+    --edge: rgba(140, 210, 255, 0.22);
   }
-  html, body {
-    margin: 0;
-    height: 100%;
-    overflow: hidden;
-    background: #0a0a18;
-    color: var(--ink);
-    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
-    -webkit-font-smoothing: antialiased;
-    user-select: none;
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #070d1f; }
+  body { color: var(--ink); font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; user-select: none; }
+  #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair; }
+
+  .panel {
+    background: var(--panel); border: 1px solid var(--edge); border-radius: 10px;
+    padding: 9px 13px; backdrop-filter: blur(6px); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
   }
-  #stage { position: fixed; inset: 0; overflow: hidden; }
-  #game { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair; }
-  #vignette {
-    position: absolute; inset: 0; pointer-events: none;
-    background: radial-gradient(120% 90% at 50% 45%, transparent 45%, rgba(6, 4, 20, 0.55) 100%);
-  }
-  .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
-  .hidden { display: none !important; }
 
   /* ---------- HUD ---------- */
-  #hud { position: absolute; inset: 0; pointer-events: none; }
-  .panel {
-    position: absolute;
-    background: var(--panel);
-    border: 1px solid var(--edge);
-    border-radius: 10px;
-    padding: 6px 12px;
-    backdrop-filter: blur(6px);
-    box-shadow: 0 6px 22px rgba(4, 2, 18, 0.45);
+  #hud { position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity 260ms ease; }
+  #hud.on { opacity: 1; }
+  #shards { position: absolute; top: 14px; left: 14px; min-width: 218px; }
+  #shards .label { font-size: 10px; letter-spacing: 2.4px; color: var(--dim); text-transform: uppercase; }
+  #shards .row { display: flex; align-items: center; gap: 10px; margin-top: 5px; }
+  #shardDots { display: flex; gap: 4px; }
+  #shardDots i {
+    width: 13px; height: 13px; display: block; transform: rotate(45deg);
+    border: 1px solid rgba(255, 214, 107, 0.55); background: rgba(255, 214, 107, 0.1);
+    border-radius: 2px; transition: background 150ms ease, box-shadow 150ms ease;
   }
-  .label {
-    display: block;
-    font: 600 9px/1 ui-monospace, Menlo, monospace;
-    letter-spacing: 0.22em;
-    color: var(--muted);
-    text-transform: uppercase;
-  }
+  #shardDots i.lit { background: var(--gold); box-shadow: 0 0 10px rgba(255, 214, 107, 0.85); border-color: #fff2c6; }
+  #shardCount { font-size: 21px; font-weight: 700; letter-spacing: 1px; }
+  #shardCount b { color: var(--gold); }
+  #goalLine { font-size: 10px; color: var(--dim); margin-top: 3px; letter-spacing: 0.6px; }
+  #goalLine em { color: var(--cyan); font-style: normal; }
 
-  #shardPanel { top: 14px; left: 16px; min-width: 176px; }
-  #shardRow { display: flex; gap: 5px; margin: 6px 0 3px; }
-  .shard-pip {
-    width: 16px; height: 16px; transform: rotate(45deg);
-    border: 1.5px solid rgba(255, 255, 255, 0.35);
-    border-radius: 3px;
-    background: rgba(255, 255, 255, 0.05);
-    transition: background 160ms, box-shadow 160ms, border-color 160ms;
-  }
-  .shard-pip.taken {
-    background: linear-gradient(140deg, #b6fff2, #4fd8ff 55%, #7f6bff);
-    border-color: #d6fffa;
-    box-shadow: 0 0 12px rgba(110, 230, 255, 0.85);
-  }
-  #shardCount { font: 700 12px/1 ui-monospace, Menlo, monospace; color: var(--ink); }
+  #flip { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); width: 292px; text-align: center; }
+  #flip .label { font-size: 10px; letter-spacing: 2.2px; color: var(--dim); text-transform: uppercase; }
+  #flipTime { font-size: 27px; font-weight: 700; letter-spacing: 2px; line-height: 1.15; font-variant-numeric: tabular-nums; }
+  #flipTime.soon { color: #ff8f6b; text-shadow: 0 0 16px rgba(255, 120, 80, 0.6); }
+  #flipBar { height: 5px; margin-top: 4px; border-radius: 3px; background: rgba(140, 200, 255, 0.16); overflow: hidden; }
+  #flipBar span { display: block; height: 100%; width: 100%; background: linear-gradient(90deg, var(--cyan), var(--gold)); transition: width 120ms linear; }
+  #gravityTag { font-size: 10px; letter-spacing: 1.6px; color: var(--cyan); margin-top: 4px; }
 
-  #flipPanel { top: 14px; left: 50%; transform: translateX(-50%); width: 240px; text-align: center; }
-  #flipPanel.warning { border-color: rgba(255, 140, 120, 0.75); box-shadow: 0 0 26px rgba(255, 96, 96, 0.35); }
-  #flipTrack {
-    height: 7px; margin: 7px 0 4px; border-radius: 4px; overflow: hidden;
-    background: rgba(255, 255, 255, 0.12);
-  }
-  #flipFill {
-    display: block; height: 100%; width: 100%;
-    background: linear-gradient(90deg, #5fe3d0, #8a6bff 60%, #ff8fa8);
-    transition: width 120ms linear;
-  }
-  #flipPanel.warning #flipFill { background: linear-gradient(90deg, #ffb35c, #ff5f7a); }
-  #flipClock { font: 700 13px/1 ui-monospace, Menlo, monospace; letter-spacing: 0.08em; }
+  #viewTag { position: absolute; top: 14px; right: 14px; font-size: 10px; letter-spacing: 1.4px; color: var(--dim); text-align: right; line-height: 1.7; }
+  #viewTag b { color: var(--ink); font-weight: 600; }
 
-  #statPanel { top: 14px; right: 16px; text-align: right; min-width: 128px; }
-  #statPanel span { display: block; font: 700 12px/1.55 ui-monospace, Menlo, monospace; }
-  #gravityTag { color: var(--cyan); }
-  #gravityTag.flipped { color: var(--rose); }
-  #scoreText { color: var(--amber); }
-  #clockText { color: var(--muted); font-weight: 500 !important; }
-
-  #toast {
-    position: absolute; top: 84px; left: 50%; transform: translate(-50%, -6px);
-    padding: 6px 16px; border-radius: 999px;
-    background: rgba(255, 140, 110, 0.16);
-    border: 1px solid rgba(255, 150, 120, 0.55);
-    color: #ffdfd4; font: 600 12px/1 ui-monospace, Menlo, monospace;
-    letter-spacing: 0.1em; opacity: 0; transition: opacity 180ms, transform 180ms;
-    white-space: nowrap;
-  }
-  #toast.show { opacity: 1; transform: translate(-50%, 0); }
-
-  #hotbar {
-    position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%);
-    display: flex; gap: 8px;
-  }
+  #hotbar { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); display: flex; gap: 7px; }
   .slot {
-    width: 62px; height: 58px; border-radius: 9px;
-    background: rgba(12, 10, 30, 0.68);
-    border: 1.5px solid rgba(180, 165, 255, 0.28);
-    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
-    position: relative;
+    width: 60px; height: 60px; border-radius: 8px; border: 1px solid var(--edge);
+    background: rgba(9, 15, 34, 0.78); padding: 5px; position: relative; text-align: center;
+    transition: border-color 120ms ease, transform 120ms ease, box-shadow 120ms ease;
   }
-  .slot.active { border-color: rgba(140, 240, 255, 0.95); box-shadow: 0 0 16px rgba(95, 227, 208, 0.4); background: rgba(30, 32, 64, 0.85); }
-  .slot .key { position: absolute; top: 3px; left: 6px; font: 600 9px/1 ui-monospace, monospace; color: var(--muted); }
-  .slot .swatch { width: 22px; height: 22px; border-radius: 4px; box-shadow: inset 0 -6px 0 rgba(0, 0, 0, 0.22); }
-  .slot .num { font: 700 11px/1 ui-monospace, monospace; color: var(--ink); }
-  .slot.empty .num { color: rgba(255, 255, 255, 0.28); }
+  .slot .swatch { width: 100%; height: 30px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.14); }
+  .slot .name { font-size: 8px; letter-spacing: 0.4px; color: var(--dim); margin-top: 3px; white-space: nowrap; overflow: hidden; }
+  .slot .count { position: absolute; right: 6px; top: 4px; font-size: 11px; font-weight: 700; color: #fff; text-shadow: 0 1px 3px #000; }
+  .slot .key { position: absolute; left: 6px; top: 4px; font-size: 9px; color: rgba(255, 255, 255, 0.55); }
+  .slot.on { border-color: var(--gold); transform: translateY(-4px); box-shadow: 0 0 18px rgba(255, 214, 107, 0.3); }
 
-  #hint {
-    position: absolute; bottom: 20px; left: 16px; max-width: 330px;
-    font: 500 10.5px/1.5 ui-monospace, Menlo, monospace;
-    color: rgba(226, 220, 255, 0.62); letter-spacing: 0.02em;
-  }
+  #crosshair { position: absolute; left: 50%; top: 50%; width: 18px; height: 18px; transform: translate(-50%, -50%); opacity: 0.9; }
+  #crosshair:before, #crosshair:after { content: ""; position: absolute; background: rgba(255, 255, 255, 0.85); box-shadow: 0 0 4px rgba(0, 0, 0, 0.8); }
+  #crosshair:before { left: 8px; top: 0; width: 2px; height: 18px; }
+  #crosshair:after { top: 8px; left: 0; height: 2px; width: 18px; }
+  #crosshair.gone { display: none; }
 
-  /* ---------- Flip cue ---------- */
-  #flipFlash {
-    position: absolute; inset: 0; pointer-events: none; opacity: 0;
-    background: radial-gradient(circle at 50% 50%, rgba(120, 240, 255, 0.34), rgba(80, 40, 160, 0.42) 55%, rgba(10, 4, 30, 0.75));
-    display: flex; align-items: center; justify-content: center;
-  }
-  #flipFlash span {
-    font: 800 clamp(20px, 4.4vw, 44px)/1 "Segoe UI", system-ui, sans-serif;
-    letter-spacing: 0.3em; text-transform: uppercase;
-    color: #eaffff; text-shadow: 0 0 26px rgba(120, 240, 255, 0.95), 0 0 60px rgba(140, 100, 255, 0.7);
-  }
-  #flipFlash.cue { animation: flipCue 1300ms ease-out; }
-  #flipFlash.cue span { animation: flipCueText 1300ms ease-out; }
+  #toast { position: absolute; bottom: 92px; left: 50%; transform: translateX(-50%); font-size: 12px; letter-spacing: 1px; color: var(--ink); background: rgba(9, 15, 34, 0.78); border: 1px solid var(--edge); padding: 7px 14px; border-radius: 20px; opacity: 0; transition: opacity 200ms ease; white-space: nowrap; }
+  #toast.on { opacity: 1; }
+
+  #flipBanner { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; opacity: 0; }
+  #flipBanner.on { animation: flipCue 1500ms ease-out; }
+  #flipBanner div { font-size: 44px; font-weight: 800; letter-spacing: 10px; color: #fff; text-shadow: 0 0 24px rgba(92, 225, 230, 0.95), 0 0 64px rgba(255, 214, 107, 0.6); }
+  #flipBanner small { display: block; font-size: 11px; letter-spacing: 5px; color: var(--gold); margin-top: 8px; font-weight: 400; }
   @keyframes flipCue {
-    0% { opacity: 0; } 12% { opacity: 1; } 70% { opacity: 0.9; } 100% { opacity: 0; }
+    0% { opacity: 0; transform: scale(1.25); }
+    14% { opacity: 1; transform: scale(1); }
+    70% { opacity: 1; }
+    100% { opacity: 0; transform: scale(0.94); }
   }
-  @keyframes flipCueText {
-    0% { transform: scale(0.82); letter-spacing: 0.6em; } 30% { transform: scale(1); } 100% { transform: scale(1.06); }
-  }
+  #flash { position: fixed; inset: 0; pointer-events: none; background: radial-gradient(circle at 50% 50%, rgba(190, 245, 255, 0.55), rgba(90, 140, 255, 0.1) 60%, transparent 75%); opacity: 0; }
+  #flash.on { animation: flashCue 900ms ease-out; }
+  @keyframes flashCue { 0% { opacity: 0.9; } 100% { opacity: 0; } }
 
-  /* ---------- Title ---------- */
-  #titleScreen, #endScreen, #pauseScreen {
-    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-  }
-  #titleScreen {
-    background:
-      radial-gradient(80% 120% at 50% 120%, rgba(70, 40, 120, 0.55), transparent 60%),
-      linear-gradient(180deg, rgba(6, 4, 18, 0.32), rgba(6, 4, 18, 0.72));
-    text-align: center;
-  }
-  .titleCard { padding: 0 24px; max-width: 900px; }
-  .eyebrow {
-    margin: 0 0 8px; font: 600 10px/1 ui-monospace, Menlo, monospace;
-    letter-spacing: 0.42em; text-transform: uppercase; color: var(--muted);
-  }
-  h1 {
-    margin: 0; font: 800 clamp(34px, 7.6vw, 84px)/0.92 "Segoe UI", system-ui, sans-serif;
-    letter-spacing: 0.06em; text-transform: uppercase;
-    background: linear-gradient(175deg, #ffffff 8%, #b9f3ff 38%, #8a7bff 68%, #ffb1c4 100%);
-    -webkit-background-clip: text; background-clip: text; color: transparent;
-    filter: drop-shadow(0 8px 34px rgba(90, 70, 200, 0.55));
-  }
-  h1 span { display: block; font-size: 0.52em; letter-spacing: 0.44em; margin-top: 6px; color: transparent; }
-  .blurb {
-    margin: 14px auto 0; max-width: 620px;
-    font: 400 13.5px/1.55 "Segoe UI", system-ui, sans-serif; color: #ddd6f6;
-  }
-  .blurb b { color: var(--cyan); font-weight: 600; }
-  #startBtn {
-    margin: 18px 0 12px; padding: 11px 40px; cursor: pointer;
-    font: 800 13px/1 ui-monospace, Menlo, monospace; letter-spacing: 0.24em;
-    color: #090a1a; border: 0; border-radius: 999px;
-    background: linear-gradient(120deg, #9bfff0, #7fd7ff 45%, #b79dff);
-    box-shadow: 0 10px 34px rgba(110, 210, 255, 0.42), inset 0 -3px 0 rgba(0, 0, 0, 0.18);
-    transition: transform 120ms, box-shadow 120ms;
-  }
-  #startBtn:hover { transform: translateY(-1px); box-shadow: 0 14px 40px rgba(120, 220, 255, 0.55), inset 0 -3px 0 rgba(0, 0, 0, 0.18); }
-  #startBtn:active { transform: translateY(1px); }
-  .keys {
-    margin: 0 auto; padding: 0; list-style: none; display: flex; flex-wrap: wrap;
-    justify-content: center; gap: 4px 18px; max-width: 700px;
-    font: 500 10.5px/1.7 ui-monospace, Menlo, monospace; color: rgba(216, 210, 245, 0.72);
-  }
-  .keys b { color: var(--ink); font-weight: 700; }
+  /* ---------- Overlays ---------- */
+  .overlay { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+  .overlay.hidden { display: none; }
+  #title { align-items: flex-start; text-align: left; justify-content: flex-start; padding: 42px 0 0 54px; background: linear-gradient(100deg, rgba(5, 9, 22, 0.86) 0%, rgba(5, 9, 22, 0.5) 34%, rgba(5, 9, 22, 0.02) 62%, rgba(5, 9, 22, 0.38) 100%); }
+  #title h1 { margin: 0; font-size: 56px; letter-spacing: 8px; font-weight: 800; line-height: 1; text-shadow: 0 0 34px rgba(92, 225, 230, 0.55), 0 6px 30px rgba(0, 0, 0, 0.8); }
+  #title h1 span { color: var(--gold); }
+  #title .sub { margin-top: 12px; font-size: 12px; letter-spacing: 5px; color: #cfe6ff; text-transform: uppercase; }
+  #title .badges { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; max-width: 470px; }
+  #title .badges div { font-size: 10px; letter-spacing: 1.4px; padding: 6px 12px; border: 1px solid var(--edge); border-radius: 20px; background: rgba(8, 14, 32, 0.6); color: var(--dim); }
+  #title .badges b { color: var(--ink); }
+  #title .controls { position: absolute; left: 54px; bottom: 22px; display: grid; grid-template-columns: repeat(2, auto); gap: 6px 18px; font-size: 10px; color: var(--dim); letter-spacing: 0.5px; text-align: left; }
+  #title .controls b { color: var(--ink); font-weight: 600; }
+  #title .press { position: absolute; left: auto; right: 54px; bottom: 26px; transform: none; font-size: 13px; letter-spacing: 3px; color: var(--gold); animation: pulse 2.1s ease-in-out infinite; white-space: nowrap; }
+  @keyframes pulse { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
 
-  /* ---------- End / pause ---------- */
-  #endScreen {
-    background: linear-gradient(180deg, rgba(5, 4, 16, 0.35), rgba(5, 4, 16, 0.86));
-  }
-  .endCard {
-    text-align: center; padding: 22px 34px; border-radius: 16px;
-    background: rgba(12, 10, 30, 0.72); border: 1px solid var(--edge);
-    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
-    max-width: 620px;
-  }
-  #endKicker { margin: 0; font: 700 10px/1 ui-monospace, monospace; letter-spacing: 0.4em; color: var(--rose); }
-  #endTitle { margin: 8px 0 2px; font: 800 clamp(26px, 4.6vw, 48px)/1 "Segoe UI", system-ui, sans-serif; letter-spacing: 0.05em; text-transform: uppercase; }
-  #endTitle.win { background: linear-gradient(120deg, #b6fff2, #8a7bff); -webkit-background-clip: text; background-clip: text; color: transparent; }
-  #endReason { margin: 6px 0 0; font: 400 13px/1.5 "Segoe UI", system-ui, sans-serif; color: var(--muted); }
-  #endStats {
-    display: flex; justify-content: center; gap: 26px; margin: 18px 0 16px;
-    font: 700 11px/1.6 ui-monospace, Menlo, monospace; color: var(--ink);
-  }
-  #endStats small { display: block; font-size: 9px; letter-spacing: 0.18em; color: var(--muted); font-weight: 600; }
-  #restartBtn {
-    padding: 10px 32px; cursor: pointer; border: 0; border-radius: 999px;
-    font: 800 12px/1 ui-monospace, monospace; letter-spacing: 0.2em; color: #0a0a18;
-    background: linear-gradient(120deg, #9bfff0, #b79dff);
-    box-shadow: 0 8px 26px rgba(120, 210, 255, 0.35);
-  }
-  #endHint { margin: 10px 0 0; font: 500 10px/1 ui-monospace, monospace; color: rgba(200, 195, 230, 0.55); letter-spacing: 0.1em; }
-  #pauseScreen {
-    background: rgba(6, 4, 18, 0.66); flex-direction: column; gap: 10px;
-    font: 700 22px/1 ui-monospace, monospace; letter-spacing: 0.3em; color: var(--ink);
-  }
-  #pauseScreen small { font: 500 11px/1 ui-monospace, monospace; letter-spacing: 0.18em; color: var(--muted); }
+  #over { background: radial-gradient(circle at 50% 45%, rgba(10, 20, 44, 0.38), rgba(4, 7, 18, 0.72)); }
+  #over h2 { margin: 0; font-size: 46px; letter-spacing: 7px; font-weight: 800; }
+  #over p { margin: 12px 0 0; font-size: 12px; letter-spacing: 1.6px; color: var(--dim); line-height: 1.9; }
+  #over .big { font-size: 17px; color: var(--ink); letter-spacing: 2px; margin-top: 10px; }
+  #over .restart { margin-top: 22px; font-size: 12px; letter-spacing: 2.4px; color: var(--gold); }
+
+  #pause { background: rgba(5, 9, 20, 0.66); }
+  #pause h2 { font-size: 26px; letter-spacing: 6px; margin: 0; }
+  #pause p { font-size: 11px; letter-spacing: 1.6px; color: var(--dim); margin-top: 10px; }
+
+  #shotNote { position: fixed; left: 50%; bottom: 10px; transform: translateX(-50%); font-size: 10px; color: rgba(200, 225, 255, 0.4); letter-spacing: 1px; }
 </style>
 </head>
 <body>
-<div id="stage">
-  <canvas id="game" aria-label="Skyfall Isles: a voxel sky-island sandbox where gravity flips and island edges crumble"></canvas>
-  <div id="vignette"></div>
+<canvas id="game" aria-label="Skyfall Isles: a voxel sky archipelago where gravity flips and the island rims crumble"></canvas>
 
-  <div id="hud" class="hidden">
-    <div class="panel" id="shardPanel">
-      <span class="label">Star Shards</span>
-      <div id="shardRow">
-        <i class="shard-pip"></i><i class="shard-pip"></i><i class="shard-pip"></i>
-        <i class="shard-pip"></i><i class="shard-pip"></i><i class="shard-pip"></i>
-      </div>
-      <span id="shardCount">0 / 6</span>
+<div id="hud">
+  <div id="shards" class="panel">
+    <div class="label">Star shards</div>
+    <div class="row">
+      <div id="shardDots"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <div id="shardCount"><b>0</b>/6</div>
     </div>
-
-    <div class="panel" id="flipPanel">
-      <span class="label">Gravity Flip</span>
-      <div id="flipTrack"><i id="flipFill"></i></div>
-      <span id="flipClock">0:30</span>
-    </div>
-
-    <div class="panel" id="statPanel">
-      <span id="gravityTag">GRAVITY: DOWN</span>
-      <span id="scoreText">SCORE 0</span>
-      <span id="clockText">0:00</span>
-    </div>
-
-    <div id="toast"></div>
-    <div id="hotbar"></div>
-    <div id="hint">WASD move &middot; Mouse look &middot; LMB mine &middot; RMB place &middot; Space jump &middot; 1&ndash;4 pick block &middot; V view &middot; R restart</div>
+    <div id="goalLine">Mine the glowing shards from all <em>3 isles</em></div>
   </div>
 
-  <div id="flipFlash"><span>Gravity Reversed</span></div>
-
-  <div id="titleScreen">
-    <div class="titleCard">
-      <p class="eyebrow">A voxel sky sandbox &middot; six shards &middot; one falling world</p>
-      <h1>Skyfall<span>Isles</span></h1>
-      <p class="blurb">Six star shards hang between the drifting isles. <b>Gravity flips every 30 seconds</b>, throwing you
-        onto the underside of the world above &mdash; and every island edge crumbles beneath your boots. Mine, build,
-        and ride the fall to gather all six before the void does.</p>
-      <button id="startBtn">Drop In</button>
-      <ul class="keys">
-        <li><b>WASD</b> move</li>
-        <li><b>Mouse</b> look</li>
-        <li><b>LMB</b> mine</li>
-        <li><b>RMB</b> place</li>
-        <li><b>Space</b> jump</li>
-        <li><b>1&ndash;4</b> block</li>
-        <li><b>V</b> third person</li>
-        <li><b>R</b> restart</li>
-      </ul>
-    </div>
+  <div id="flip" class="panel">
+    <div class="label">Gravity flip</div>
+    <div id="flipTime">30.0s</div>
+    <div id="flipBar"><span></span></div>
+    <div id="gravityTag">GRAVITY PULLS DOWN</div>
   </div>
 
-  <div id="endScreen" class="hidden">
-    <div class="endCard">
-      <p id="endKicker">Run Over</p>
-      <h2 id="endTitle">Lost to the Void</h2>
-      <p id="endReason">The isles let you go.</p>
-      <div id="endStats">
-        <div><small>SHARDS</small><span id="endShards">0 / 6</span></div>
-        <div><small>SCORE</small><span id="endScore">0</span></div>
-        <div><small>BLOCKS MINED</small><span id="endMined">0</span></div>
-        <div><small>TIME</small><span id="endTime">0:00</span></div>
-      </div>
-      <button id="restartBtn">Fall Again</button>
-      <p id="endHint">press R or click to restart</p>
-    </div>
-  </div>
+  <div id="viewTag">VIEW <b id="viewName">FIRST PERSON</b><br><span id="posReadout">x 0 · y 0 · z 0</span></div>
 
-  <div id="pauseScreen" class="hidden">
-    <div>PAUSED</div>
-    <small>click to resume</small>
-  </div>
+  <div id="hotbar"></div>
+  <div id="crosshair"></div>
+  <div id="toast"></div>
+  <div id="viewHint" class="panel" style="position:absolute;bottom:16px;right:14px;font-size:10px;letter-spacing:1px;color:#9fb3c8">V view · 1-4 blocks · R restart<br>LMB break · RMB place · ESC pause</div>
 </div>
+
+<div id="flipBanner"><div>GRAVITY FLIP<small>FALL UP</small></div></div>
+<div id="flash"></div>
+
+<div id="title" class="overlay">
+  <h1>SKY<span>FALL</span> ISLES</h1>
+  <div class="sub">a voxel sandbox above the clouds</div>
+  <div class="badges">
+    <div><b>3</b> sky isles</div>
+    <div><b>6</b> star shards</div>
+    <div>gravity flips every <b>30s</b></div>
+    <div>rims <b>crumble</b></div>
+  </div>
+  <div class="controls">
+    <span><b>WASD</b> move</span><span><b>Mouse</b> look</span><span><b>LMB</b> break</span><span><b>RMB</b> place</span>
+    <span><b>Space</b> jump</span><span><b>1-4</b> hotbar</span><span><b>V</b> view</span><span><b>R</b> restart</span>
+  </div>
+  <div class="press">CLICK TO FALL IN</div>
+</div>
+
+<div id="over" class="overlay hidden">
+  <h2 id="overTitle">ALL SHARDS FOUND</h2>
+  <div class="big" id="overLine">The isles are yours.</div>
+  <p id="overDetail"></p>
+  <div class="restart">PRESS R TO GLIDE AGAIN</div>
+</div>
+
+<div id="pause" class="overlay hidden">
+  <h2>PAUSED</h2>
+  <p>CLICK TO RESUME · R TO RESTART</p>
+</div>
+
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>

@@ -1,277 +1,230 @@
-// The rules of Skyfall Isles. One run: the skyfaller on three isles, a clock that turns gravity
-// over every thirty seconds, island rims that give way underfoot, six star shards to gather.
-// Everything is a plain function over the world, so the screenshot scenes can play it forward.
+// The rules of Skyfall Isles. The world is data and the player is a body; this file is what ties
+// them together: the 30-second gravity flip, the six star shards, mining and placing, rim blocks
+// crumbling away, the fall that loses the run and the sixth shard that wins it.
 import {
-  AIR, BLOCKS, CRUMBLE_TIME, FLIP_PERIOD, HOTBAR, PLAYER, SCORE,
-  SHARD_COUNT, SHARD_REACH, START_KIT, TINTS, WORLD,
+  BODY, BLOCK, FLIP_SECONDS, HOTBAR, KINDS, REACH, START_STOCK, VOID, WORLD,
 } from './config.js';
-import { createPlayer } from './player.js';
-import { createShards } from './shards.js';
-import { createWorld } from './world.js';
+import { createPlayer, placeAtSpawn, stepPlayer } from './player.js';
 
-export const MODE_TITLE = 'title';
-export const MODE_PLAY = 'play';
-export const MODE_PAUSED = 'paused';
-export const MODE_WON = 'won';
-export const MODE_LOST = 'lost';
+export const MODE = {
+  TITLE: 'title',
+  PLAY: 'play',
+  PAUSED: 'paused',
+  WON: 'won',
+  LOST: 'lost',
+};
 
-const FLIP_CLAMP = 1.45;
+const SHARD_TOTAL = 6;
+const MOUSE_SENSITIVITY = 0.0024;
+const MINE_INTERVAL = 0.2;
+const PLACE_INTERVAL = 0.18;
 
-export function createGame(seed, fx) {
-  const world = createWorld(seed);
-  const player = createPlayer(world);
-  const shards = createShards(world);
+const forwardVector = (yaw, pitch, upY) => {
+  const cp = Math.cos(pitch);
+  const sp = Math.sin(pitch);
+  return [
+    Math.sin(yaw) * cp,
+    upY * sp,
+    Math.cos(yaw) * cp,
+  ];
+};
 
-  const run = {
-    mode: MODE_TITLE,
-    time: 0,
-    mined: 0,
-    placed: 0,
-    flips: 0,
-    score: 0,
-    slot: 0,
-    gravityDir: 1,
-    flipTimer: FLIP_PERIOD,
-    flipPeriod: FLIP_PERIOD,
-    inventory: {},
-    endReason: '',
-    toastCooldown: 0,
-  };
-
-  const camera = { x: 0, y: 40, z: 36, yaw: 0, pitch: -0.25, shakeX: 0, shakeY: 0, shake: 0, thirdPerson: false, dist: 6.2 };
+export function createGame(world, audio) {
+  const player = createPlayer();
   const particles = [];
-  /** Blocks that have started to give way: key → seconds left, with the cell it names. */
-  const crumbling = new Map();
-
-  const emit = {
-    sound: () => {},
-    toast: () => {},
-    flipCue: () => {},
-    ...fx,
+  const sparkles = [];
+  const run = {
+    mode: MODE.TITLE,
+    time: 0,
+    flipIn: FLIP_SECONDS,
+    flipFlash: 0,
+    flips: 0,
+    pull: 1,
+    upY: 1,
+    yaw: 0,
+    pitch: 0.06,
+    view: 'first',
+    camDistance: 4.2,
+    slot: 0,
+    shards: 0,
+    counts: { ...START_STOCK },
+    message: '',
+    messageTime: 0,
+    cause: '',
+    best: 0,
   };
+  let mineCooldown = 0;
+  let placeCooldown = 0;
+  let target = null;
+  let stepSound = 0;
 
-  function key(x, y, z) {
-    return `${x},${y},${z}`;
+  function message(text, seconds = 2.2) {
+    run.message = text;
+    run.messageTime = seconds;
   }
 
-  /** Start a fresh run on a freshly generated sky. */
   function reset() {
     world.generate();
-    shards.reset();
-    const sx = 26, sz = 26;
-    player.reset(sx + 0.5, world.surfaceY(sx, sz) + 1.01, sz + 0.5);
-    run.mode = MODE_TITLE;
-    run.time = 0;
-    run.mined = 0;
-    run.placed = 0;
-    run.flips = 0;
-    run.score = 0;
-    run.slot = 0;
-    run.gravityDir = 1;
-    run.flipTimer = FLIP_PERIOD;
-    run.endReason = '';
-    run.toastCooldown = 0;
-    run.inventory = { ...START_KIT };
+    placeAtSpawn(world, player, 48.5, 48.5, 58);
+    player.pull = 1;
+    player.vel.x = 0; player.vel.y = 0; player.vel.z = 0;
     particles.length = 0;
-    crumbling.clear();
-    camera.yaw = 0;
-    camera.pitch = -0.24;
-    camera.x = player.body.x;
-    camera.y = player.eyeY();
-    camera.z = player.body.z;
-    camera.shake = 0;
+    run.time = 0;
+    run.flipIn = FLIP_SECONDS;
+    run.flipFlash = 0;
+    run.flips = 0;
+    run.pull = 1;
+    run.upY = 1;
+    run.yaw = 0;
+    run.pitch = 0.04;
+    run.view = 'first';
+    run.camDistance = 4.2;
+    run.slot = 0;
+    run.shards = 0;
+    run.counts = { ...START_STOCK };
+    run.message = '';
+    run.messageTime = 0;
+    run.cause = '';
+    mineCooldown = 0;
+    placeCooldown = 0;
+    target = null;
+    player.grounded = true;
   }
 
-  const dirX = () => -Math.sin(camera.yaw) * Math.cos(camera.pitch);
-  const dirY = () => Math.sin(camera.pitch);
-  const dirZ = () => -Math.cos(camera.yaw) * Math.cos(camera.pitch);
-
-  /** Turn the view; called with the mouse's movement. */
-  function look(dx, dy) {
-    if (run.mode !== MODE_PLAY) return;
-    camera.yaw -= dx;
-    camera.pitch = Math.max(-FLIP_CLAMP, Math.min(FLIP_CLAMP, camera.pitch + dy));
+  function flipGravity() {
+    run.pull *= -1;
+    run.flipIn = FLIP_SECONDS;
+    run.flipFlash = 1.5;
+    run.flips += 1;
+    audio.flip();
+    message(run.pull < 0 ? 'GRAVITY FLIPPED — FALL UP TO HOLLOW ISLE' : 'GRAVITY FLIPPED — FALL BACK TO EMBERFALL', 2.6);
   }
 
-  /** Move the camera onto the skyfaller, first or third person, and let any shake settle. */
-  function followCamera(dt) {
-    const body = player.body;
-    const eyeY = body.y + PLAYER.eye;
-    let targetX = body.x, targetY = eyeY, targetZ = body.z;
-    if (camera.thirdPerson) {
-      const back = camera.dist;
-      targetX = body.x - dirX() * back;
-      targetY = eyeY - dirY() * back + 1.0;
-      targetZ = body.z - dirZ() * back;
-      // Pull in if that spot is inside rock.
-      for (let i = 1; i <= 8; i += 1) {
-        if (!world.solid(Math.floor(targetX), Math.floor(targetY), Math.floor(targetZ))) break;
-        targetX = body.x - dirX() * back * (1 - i / 9);
-        targetY = eyeY - dirY() * back * (1 - i / 9) + 1.0;
-        targetZ = body.z - dirZ() * back * (1 - i / 9);
-      }
-    }
-    const rate = Math.min(1, dt * 14);
-    camera.x += (targetX - camera.x) * rate;
-    camera.y += (targetY - camera.y) * rate;
-    camera.z += (targetZ - camera.z) * rate;
-    camera.shake = Math.max(0, camera.shake - dt * 1.9);
-    const jitter = camera.shake * camera.shake;
-    camera.shakeX = (Math.random() - 0.5) * jitter * 0.9;
-    camera.shakeY = (Math.random() - 0.5) * jitter * 0.9;
+  function eyePosition() {
+    const up = run.upY;
+    return {
+      x: player.pos.x,
+      y: player.pos.y + up * BODY.eye,
+      z: player.pos.z,
+    };
   }
 
-  /** A voxel walk from the eye along the view: the first solid cell and the face it was entered by. */
-  function pickBlock(maxDist = PLAYER.reach) {
-    let x = Math.floor(camera.x), y = Math.floor(camera.y), z = Math.floor(camera.z);
-    const dx = dirX(), dy = dirY(), dz = dirZ();
-    const stepX = Math.sign(dx), stepY = Math.sign(dy), stepZ = Math.sign(dz);
-    const deltaX = stepX !== 0 ? Math.abs(1 / dx) : Infinity;
-    const deltaY = stepY !== 0 ? Math.abs(1 / dy) : Infinity;
-    const deltaZ = stepZ !== 0 ? Math.abs(1 / dz) : Infinity;
-    let maxX = stepX > 0 ? (x + 1 - camera.x) / dx : stepX < 0 ? (x - camera.x) / dx : Infinity;
-    let maxY = stepY > 0 ? (y + 1 - camera.y) / dy : stepY < 0 ? (y - camera.y) / dy : Infinity;
-    let maxZ = stepZ > 0 ? (z + 1 - camera.z) / dz : stepZ < 0 ? (z - camera.z) / dz : Infinity;
-    let nx = 0, ny = 0, nz = 0;
-    for (let i = 0; i < 96; i += 1) {
-      if (world.solid(x, y, z)) return { x, y, z, nx, ny, nz };
-      if (maxX < maxY && maxX < maxZ) {
-        if (maxX > maxDist) break;
-        x += stepX; maxX += deltaX; nx = -stepX; ny = 0; nz = 0;
-      } else if (maxY < maxZ) {
-        if (maxY > maxDist) break;
-        y += stepY; maxY += deltaY; nx = 0; ny = -stepY; nz = 0;
-      } else {
-        if (maxZ > maxDist) break;
-        z += stepZ; maxZ += deltaZ; nx = 0; ny = 0; nz = -stepZ;
-      }
-    }
-    return null;
+  function cameraForward() {
+    return forwardVector(run.yaw, run.pitch, run.upY);
   }
 
-  /** A puff of block-coloured dust at a cell centre. */
-  function puff(x, y, z, color, count, power = 2.2) {
-    for (let i = 0; i < count; i += 1) {
+  function spawnDust(x, y, z, color, amount = 16, force = 1) {
+    for (let i = 0; i < amount; i += 1) {
       const angle = Math.random() * Math.PI * 2;
-      const speed = Math.random() * power;
+      const speed = (0.6 + Math.random() * 2.2) * force;
       particles.push({
-        x: x + 0.2 + Math.random() * 0.6,
-        y: y + 0.2 + Math.random() * 0.6,
-        z: z + 0.2 + Math.random() * 0.6,
+        x: x + 0.5 + (Math.random() - 0.5) * 0.6,
+        y: y + 0.5 + (Math.random() - 0.5) * 0.6,
+        z: z + 0.5 + (Math.random() - 0.5) * 0.6,
         vx: Math.cos(angle) * speed,
-        vy: Math.random() * power + 1.2,
+        vy: (Math.random() * 2 - 0.4) * force * -run.pull,
         vz: Math.sin(angle) * speed,
-        size: 0.09 + Math.random() * 0.13,
-        life: 0.5 + Math.random() * 0.55,
-        maxLife: 1,
-        spin: Math.random() * 6,
+        life: 0.5 + Math.random() * 0.6,
+        maxLife: 1.1,
+        size: 2.4 + Math.random() * 3.4,
         color,
       });
     }
   }
 
-  /** Mine the block under the crosshair. */
-  function dig() {
-    if (run.mode !== MODE_PLAY) return false;
-    const hit = pickBlock();
-    if (!hit) return false;
-    const id = world.get(hit.x, hit.y, hit.z);
-    if (id === AIR) return false;
-    world.set(hit.x, hit.y, hit.z, AIR);
-    run.mined += 1;
-    run.score += SCORE.mined;
-    run.inventory[id] = (run.inventory[id] ?? 0) + 1;
-    const block = BLOCKS[id];
-    puff(hit.x, hit.y, hit.z, block.glow ? TINTS.shard : block.colors.side, 8);
-    emit.sound('mine');
-    return true;
+  function shardRemaining() {
+    return SHARD_TOTAL - run.shards;
   }
 
-  /** Place the carried block against the face under the crosshair. */
-  function place() {
-    if (run.mode !== MODE_PLAY) return false;
-    const id = HOTBAR[run.slot];
-    if ((run.inventory[id] ?? 0) <= 0) {
-      emit.toast('Out of that block — mine some first');
-      return false;
+  function breakAt(x, y, z) {
+    const id = world.get(x, y, z);
+    if (id === BLOCK.AIR) return false;
+    const kind = KINDS[id];
+    world.set(x, y, z, BLOCK.AIR);
+    spawnDust(x, y, z, kind?.base ?? [200, 200, 200], id === BLOCK.STARSHARD ? 26 : 14, id === BLOCK.STARSHARD ? 1.5 : 1);
+    audio.mine(id === BLOCK.ASHSTONE || id === BLOCK.UMBRABASALT);
+
+    if (id === BLOCK.STARSHARD) {
+      if (world.collectAt(x, y, z)) {
+        run.shards += 1;
+        audio.shard();
+        message(run.shards >= SHARD_TOTAL ? 'SIX SHARDS — THE ISLES ARE YOURS' : `STAR SHARD ${run.shards}/6`, 2.4);
+        if (run.shards >= SHARD_TOTAL && run.mode === MODE.PLAY) {
+          run.mode = MODE.WON;
+          run.best = run.best === 0 ? run.time : Math.min(run.best, run.time);
+          audio.win();
+        }
+      }
+    } else if (kind?.placeable) {
+      run.counts[id] = (run.counts[id] ?? 0) + 1;
     }
-    const hit = pickBlock();
-    if (!hit) return false;
-    const tx = hit.x + hit.nx, ty = hit.y + hit.ny, tz = hit.z + hit.nz;
-    if (ty < 0 || ty >= WORLD.y) return false;
-    if (world.get(tx, ty, tz) !== AIR) return false;
-    if (player.overlapAt(tx + 0.5, ty, tz + 0.5)) return false;
-    const neighbour = world.get(hit.x, hit.y, hit.z);
-    if (neighbour === AIR) return false;
-    world.set(tx, ty, tz, id);
-    run.inventory[id] -= 1;
-    run.placed += 1;
-    run.score += 2;
-    emit.sound('place');
     return true;
   }
 
-  /** Turn gravity over: what was a floor is now a ceiling. */
-  function flipGravity() {
-    run.gravityDir *= -1;
-    run.flips += 1;
-    run.flipTimer = FLIP_PERIOD;
-    run.score += SCORE.flip;
-    player.body.vy = 0;
-    camera.shake = 1.15;
-    const b = player.body;
-    puff(Math.floor(b.x), Math.floor(b.y), Math.floor(b.z), TINTS.spark, 16, 5);
-    emit.flipCue();
-    emit.sound('flip');
-    emit.toast(run.gravityDir < 0 ? 'Gravity flipped — the sky is the floor' : 'Gravity righted — fall back to the isles');
+  function cellOverlapsPlayer(x, y, z) {
+    const p = player.pos;
+    const hw = BODY.half;
+    const hh = BODY.halfHeight;
+    return x + 1 > p.x - hw && x < p.x + hw
+      && y + 1 > p.y - hh && y < p.y + hh
+      && z + 1 > p.z - hw && z < p.z + hw;
   }
 
-  function lose(reason) {
-    if (run.mode !== MODE_PLAY) return;
-    run.mode = MODE_LOST;
-    run.endReason = reason;
-    emit.sound('lose');
+  function placeAt(x, y, z, id) {
+    if (world.get(x, y, z) !== BLOCK.AIR) return false;
+    if (!KINDS[id]?.placeable) return false;
+    if (cellOverlapsPlayer(x, y, z)) return false;
+    if ((run.counts[id] ?? 0) <= 0) return false;
+    world.set(x, y, z, id);
+    run.counts[id] -= 1;
+    spawnDust(x, y, z, KINDS[id].base, 6, 0.6);
+    audio.place();
+    return true;
   }
 
-  function win() {
-    run.mode = MODE_WON;
-    run.score += 500;
-    emit.sound('win');
+  function updateTarget() {
+    const eye = eyePosition();
+    const dir = cameraForward();
+    target = world.raycast(eye.x, eye.y, eye.z, dir[0], dir[1], dir[2], REACH);
   }
 
-  /** Edge blocks underfoot start to give way; the timer runs down while the player stays near. */
-  function updateCrumble(dt) {
-    if (player.body.grounded) {
-      const cell = player.supportCell(run.gravityDir);
-      if (world.isRim(cell.x, cell.y, cell.z)) {
-        const k = key(cell.x, cell.y, cell.z);
-        if (!crumbling.has(k)) {
-          crumbling.set(k, CRUMBLE_TIME);
-          emit.sound('crumble');
-          if (run.toastCooldown <= 0) {
-            emit.toast('The island edge is giving way!');
-            run.toastCooldown = 4.5;
-          }
+  function handleBreak(isleSupport) {
+    if (mineCooldown > 0) return;
+    updateTarget();
+    if (!target) return;
+    if (breakAt(target.x, target.y, target.z)) {
+      mineCooldown = MINE_INTERVAL;
+      updateTarget();
+    }
+    void isleSupport;
+  }
+
+  function handlePlace() {
+    if (placeCooldown > 0) return;
+    updateTarget();
+    if (!target) return;
+    const id = HOTBAR[run.slot];
+    const x = target.x + target.nx;
+    const y = target.y + target.ny;
+    const z = target.z + target.nz;
+    if (placeAt(x, y, z, id)) placeCooldown = PLACE_INTERVAL;
+  }
+
+  function supportCells() {
+    const p = player.pos;
+    const offset = run.pull > 0 ? -BODY.halfHeight - 0.06 : BODY.halfHeight + 0.06;
+    const ys = Math.floor(p.y + offset);
+    const cells = new Set();
+    for (const dx of [-0.2, 0.2]) {
+      for (const dz of [-0.2, 0.2]) {
+        const x = Math.floor(p.x + dx);
+        const z = Math.floor(p.z + dz);
+        if (x >= 0 && z >= 0 && x < WORLD.width && z < WORLD.depth) {
+          cells.add((ys * WORLD.depth + z) * WORLD.width + x);
         }
       }
     }
-    for (const [k, time] of crumbling) {
-      const left = time - dt;
-      if (left > 0) {
-        crumbling.set(k, left);
-        continue;
-      }
-      crumbling.delete(k);
-      const [x, y, z] = k.split(',').map(Number);
-      const id = world.get(x, y, z);
-      if (id !== AIR) {
-        const block = BLOCKS[id];
-        puff(x, y, z, block.colors.side, 12, 3.2);
-        world.set(x, y, z, AIR);
-        emit.sound('crumble');
-        camera.shake = Math.max(camera.shake, 0.5);
-      }
-    }
+    return Array.from(cells);
   }
 
   function updateParticles(dt) {
@@ -282,58 +235,148 @@ export function createGame(seed, fx) {
         particles.splice(i, 1);
         continue;
       }
-      p.vy -= 11 * dt;
+      p.vy -= run.pull * 9 * dt;
+      p.vx *= 1 - 1.8 * dt;
+      p.vz *= 1 - 1.8 * dt;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z += p.vz * dt;
-      p.spin += dt * 5;
     }
   }
 
-  /** One fixed step of play with the frame's controls. */
-  function step(dt, controls) {
-    if (run.mode !== MODE_PLAY) return;
+  function updateSparkles(time) {
+    sparkles.length = 0;
+    for (const shard of world.shards) {
+      if (shard.taken) continue;
+      const bob = Math.sin(time * 2 + shard.x) * 0.16;
+      sparkles.push({
+        x: shard.x + 0.5, y: shard.y + 0.62 + bob, z: shard.z + 0.5,
+        size: 6, color: [1.0, 0.86, 0.4], alpha: 0.95,
+      });
+      for (let i = 0; i < 2; i += 1) {
+        const angle = time * (1.4 + i * 0.4) + shard.z + i * Math.PI;
+        sparkles.push({
+          x: shard.x + 0.5 + Math.cos(angle) * 0.42,
+          y: shard.y + 0.62 + bob + Math.sin(time * 3 + i) * 0.1,
+          z: shard.z + 0.5 + Math.sin(angle) * 0.42,
+          size: 2.6, color: [1.0, 0.94, 0.72], alpha: 0.9,
+        });
+      }
+    }
+  }
+
+  function camera() {
+    const eye = eyePosition();
+    const dir = cameraForward();
+    if (run.view === 'third') {
+      const up = [0, run.upY, 0];
+      const head = { x: eye.x, y: eye.y + run.upY * 0.25, z: eye.z };
+      const back = { x: -dir[0], y: -dir[1], z: -dir[2] };
+      const hit = world.raycast(head.x, head.y, head.z, back.x, back.y, back.z, run.camDistance + 0.2);
+      const distance = Math.max(1.1, hit ? Math.max(0.7, hit.distance - 0.35) : run.camDistance);
+      return {
+        eye: [head.x + back.x * distance, head.y + back.y * distance, head.z + back.z * distance],
+        forward: dir,
+        up,
+        fov: 1.22,
+      };
+    }
+    return { eye: [eye.x, eye.y, eye.z], forward: dir, up: [0, run.upY, 0], fov: 1.32 };
+  }
+
+  function step(dt, input) {
+    if (run.mode !== MODE.PLAY) {
+      updateSparkles(run.time);
+      return;
+    }
     run.time += dt;
-    run.toastCooldown = Math.max(0, run.toastCooldown - dt);
-    run.flipTimer -= dt;
-    if (run.flipTimer <= 0) flipGravity();
+    run.flipIn -= dt;
+    if (run.flipFlash > 0) run.flipFlash = Math.max(0, run.flipFlash - dt);
+    if (run.messageTime > 0) run.messageTime = Math.max(0, run.messageTime - dt);
+    if (run.flipIn <= 0) flipGravity();
 
-    const forward = controls.forward ?? 0;
-    const strafe = controls.strafe ?? 0;
-    const yaw = camera.yaw;
-    let wishX = forward * -Math.sin(yaw) + strafe * Math.cos(yaw);
-    let wishZ = forward * -Math.cos(yaw) + strafe * -Math.sin(yaw);
-    const length = Math.hypot(wishX, wishZ);
-    if (length > 1) { wishX /= length; wishZ /= length; }
+    // The camera's up vector rolls round over ~0.45 s so the flip reads as a turn, not a cut.
+    // pull 1 pulls down, so world +y is up; pull -1 pulls up and the camera turns over.
+    const targetUp = run.pull;
+    run.upY += (targetUp - run.upY) * Math.min(1, dt * 7);
+    if (Math.abs(run.upY - targetUp) < 0.001) run.upY = targetUp;
 
-    const result = player.step(dt, { wishX, wishZ, jump: controls.jump }, run.gravityDir);
-    if (result === 'fell') lose('You fell clear of the isles into the deep sky.');
-    if (run.mode !== MODE_PLAY) return;
+    mineCooldown = Math.max(0, mineCooldown - dt);
+    placeCooldown = Math.max(0, placeCooldown - dt);
 
-    if (controls.dig) dig();
-    if (controls.place) place();
-    if (typeof controls.slot === 'number' && controls.slot >= 0) run.slot = controls.slot;
+    const presses = input.takePress();
+    if (input.mineHeld() || presses.mine > 0) handleBreak();
+    if (input.placeHeld() || presses.place > 0) handlePlace();
 
-    const taken = shards.collect(player.body.x, player.body.y, player.body.z, SHARD_REACH);
-    if (taken > 0) {
-      run.score += SCORE.shard * taken;
-      emit.sound('shard');
-      const found = shards.count();
-      emit.toast(found >= SHARD_COUNT ? 'The sixth shard! The isles are yours' : `Star shard ${found} of ${SHARD_COUNT}`);
-      puff(Math.floor(player.body.x), Math.floor(player.body.y + 0.8), Math.floor(player.body.z), TINTS.shard, 14, 4);
-      if (found >= SHARD_COUNT) win();
+    const move = input.move();
+    stepPlayer(world, player, dt, { ...move, yaw: run.yaw }, run.pull);
+
+    if (player.grounded) {
+      stepSound -= dt;
+      const speed = Math.hypot(player.vel.x, player.vel.z);
+      if (stepSound <= 0 && speed > 1.2) {
+        audio.step(speed > 4.4);
+        stepSound = 0.34;
+      }
     }
 
-    updateCrumble(dt);
+    world.tickCrumble(dt, supportCells(), (cell) => {
+      spawnDust(cell.x, cell.y, cell.z, KINDS[cell.id]?.base ?? [180, 180, 180], 18, 1.2);
+      audio.crumble();
+    });
+
     updateParticles(dt);
-    followCamera(dt);
+    updateTarget();
+    updateSparkles(run.time);
+
+    if (player.pos.y < VOID.low || player.pos.y > VOID.high) {
+      run.mode = MODE.LOST;
+      run.cause = player.pos.y > VOID.high ? 'You fell up past the last isle.' : 'You fell into the deep sky.';
+      audio.lose();
+    }
+  }
+
+  function look(dx, dy) {
+    run.yaw += dx * MOUSE_SENSITIVITY;
+    run.pitch = Math.max(-1.5, Math.min(1.5, run.pitch - dy * MOUSE_SENSITIVITY));
+  }
+
+  function cycleSlot(delta) {
+    run.slot = (run.slot + delta + HOTBAR.length) % HOTBAR.length;
+  }
+
+  function selectSlot(index) {
+    if (index >= 0 && index < HOTBAR.length) run.slot = index;
+  }
+
+  function toggleView() {
+    run.view = run.view === 'first' ? 'third' : 'first';
   }
 
   reset();
+
   return {
-    world, player, shards, run, camera, particles, crumbling,
-    reset, step, look, dig, place, pickBlock, flipGravity, followCamera, puff,
-    start() { run.mode = MODE_PLAY; },
-    get dir() { return { x: dirX(), y: dirY(), z: dirZ() }; },
+    run,
+    world,
+    player,
+    particles,
+    sparkles,
+    reset,
+    step,
+    look,
+    camera,
+    eyePosition,
+    cameraForward,
+    cycleSlot,
+    selectSlot,
+    toggleView,
+    breakAt,
+    placeAt,
+    flipGravity,
+    message,
+    updateSparkles,
+    updateTarget,
+    get target() { return target; },
+    get shardRemaining() { return shardRemaining(); },
   };
 }

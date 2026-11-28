@@ -1,61 +1,80 @@
-// Skyfall Isles: every tuning number in one place — world size, block kinds, the gravity-flip
-// clock, the crumble delay and the player's body. Blocks are one unit; seconds are the clock.
+// Skyfall Isles — the settled numbers and block vocabulary. Everything the world, the renderer
+// and the rules share lives here: the three isles' shape, the block kinds, their colours, and the
+// timing of the twist (a gravity flip every 30 s, rim blocks that crumble 1.3 s after a step).
 
-/** Fixed simulation step, in seconds. */
-export const STEP = 1 / 60;
-/** The voxel grid, in blocks. */
-export const WORLD = { x: 52, y: 64, z: 52 };
-/** Seconds between gravity flips, and how long the HUD warns before one. */
-export const FLIP_PERIOD = 30;
-export const FLIP_WARNING = 6;
-/** Seconds an island-edge block holds after it starts to give way. */
-export const CRUMBLE_TIME = 1.35;
-/** How many star shards a run hides, and how close the player must come to take one. */
-export const SHARD_COUNT = 6;
-export const SHARD_REACH = 1.35;
-
-export const VIEW = { fov: (62 * Math.PI) / 180, near: 0.08, far: 260 };
-export const PLAYER = {
-  halfWidth: 0.32,
-  height: 1.7,
-  eye: 1.5,
-  speed: 5.6,
-  jump: 8.6,
-  gravity: 23,
-  reach: 6.5,
+export const WORLD = {
+  width: 96,
+  depth: 96,
+  height: 112,
+  chunk: 16,
 };
 
-export const AIR = 0;
-export const SKYTUFT = 1;
-export const CLAYSTONE = 2;
-export const CLOUDSTONE = 3;
-export const GLIMMER = 4;
-/** The inverted isle's crust: the same tuft grown downward, so its bottom face is grass. */
-export const UPTUFT = 5;
+export const STEP = 1 / 60;
+export const FLIP_SECONDS = 30;
+export const CRUMBLE_SECONDS = 1.3;
+export const REACH = 6.4;
+export const BODY = { half: 0.3, halfHeight: 0.875, eye: 0.72 };
+export const MOVE = { walk: 5.4, accel: 46, airAccel: 16, friction: 12, jump: 8.4, gravity: 26, maxFall: 34 };
+export const VOID = { low: -18, high: 128 };
 
-/**
- * Each block kind: its name, its three face colours (top, side, bottom) as linear-ish RGB,
- * whether it is solid, and whether it glows.
- */
-export const BLOCKS = [
-  { name: 'Air', colors: null, solid: false, glow: 0 },
-  { name: 'Skytuft', colors: { top: [0.44, 0.78, 0.42], side: [0.44, 0.35, 0.30], bottom: [0.34, 0.27, 0.25] }, solid: true, glow: 0 },
-  { name: 'Claystone', colors: { top: [0.74, 0.53, 0.38], side: [0.66, 0.45, 0.32], bottom: [0.52, 0.35, 0.26] }, solid: true, glow: 0 },
-  { name: 'Cloudstone', colors: { top: [0.85, 0.88, 0.97], side: [0.74, 0.78, 0.91], bottom: [0.58, 0.62, 0.79] }, solid: true, glow: 0 },
-  { name: 'Glimmer', colors: { top: [0.45, 0.95, 0.88], side: [0.30, 0.80, 0.82], bottom: [0.24, 0.62, 0.72] }, solid: true, glow: 1 },
-  { name: 'Underbloom', colors: { top: [0.44, 0.78, 0.42], side: [0.42, 0.34, 0.29], bottom: [0.46, 0.80, 0.44] }, solid: true, glow: 0 },
+export const BLOCK = {
+  AIR: 0,
+  ASHSTONE: 1,
+  SUNMOSS: 2,
+  GLOWCRYSTAL: 3,
+  CLOUDSAND: 4,
+  UMBRABASALT: 5,
+  STARSHARD: 6,
+};
+
+// tile base: (type - 1) * 6 + face * 2 (+1 when cracked). Face 0 = top, 1 = side, 2 = bottom.
+export const FACE_TOP = 0;
+export const FACE_SIDE = 1;
+export const FACE_BOTTOM = 2;
+
+// Hand-picked colours per kind: [r, g, b] base, a second tone for grain and a face band colour.
+export const KINDS = {
+  [BLOCK.ASHSTONE]: {
+    name: 'Ashstone', solid: true, placeable: true, hardness: 0.18,
+    base: [126, 133, 142], grain: [96, 103, 112], band: [150, 158, 168],
+  },
+  [BLOCK.SUNMOSS]: {
+    name: 'Sunmoss', solid: true, placeable: true, hardness: 0.16,
+    base: [104, 171, 84], grain: [78, 133, 62], band: [133, 96, 66],
+  },
+  [BLOCK.GLOWCRYSTAL]: {
+    name: 'Glowcrystal', solid: true, placeable: true, hardness: 0.24,
+    base: [72, 214, 205], grain: [40, 150, 168], band: [188, 255, 248],
+  },
+  [BLOCK.CLOUDSAND]: {
+    name: 'Cloudsand', solid: true, placeable: true, hardness: 0.14,
+    base: [220, 208, 176], grain: [190, 176, 146], band: [242, 234, 208],
+  },
+  [BLOCK.UMBRABASALT]: {
+    name: 'Umbrabasalt', solid: true, placeable: false, hardness: 0.26,
+    base: [112, 94, 138], grain: [84, 68, 108], band: [146, 124, 176],
+  },
+  [BLOCK.STARSHARD]: {
+    name: 'Starshard', solid: true, placeable: false, hardness: 0.05,
+    base: [255, 210, 74], grain: [226, 156, 30], band: [255, 246, 200],
+  },
+};
+
+export const HOTBAR = [BLOCK.ASHSTONE, BLOCK.SUNMOSS, BLOCK.GLOWCRYSTAL, BLOCK.CLOUDSAND];
+export const START_STOCK = { 1: 64, 2: 48, 3: 24, 4: 64 };
+
+// The archipelago. A normal isle fills from `top` downward; the topsy isle fills upward from
+// `bottom`, so its flat underside is the walkable ground once gravity turns around.
+export const ISLES = [
+  { id: 'emberfall', label: 'Emberfall Isle', kind: 'normal', cx: 48, cz: 48, top: 36, radius: 9.2, depth: 4, shards: 2 },
+  { id: 'hollow', label: 'Hollow Isle', kind: 'topsy', cx: 48, cz: 48, bottom: 62, radius: 8.2, depth: 4, shards: 2 },
+  { id: 'crown', label: 'Crown Isle', kind: 'normal', cx: 62, cz: 57, top: 46, radius: 6.6, depth: 4, shards: 2 },
 ];
 
-/** Blocks the player carries, in hotbar order. */
-export const HOTBAR = [SKYTUFT, CLAYSTONE, CLOUDSTONE, GLIMMER];
-/** What a fresh run starts with, so building is possible before the first mine. */
-export const START_KIT = { [SKYTUFT]: 12, [CLAYSTONE]: 24, [CLOUDSTONE]: 18, [GLIMMER]: 5 };
-/** Score weights: shards dominate, then blocks mined and flips survived. */
-export const SCORE = { shard: 250, mined: 5, flip: 20 };
-
-/** Palette the HUD and particles borrow. */
-export const TINTS = {
-  shard: [0.62, 0.97, 1.0],
-  dust: [0.80, 0.72, 0.60],
-  spark: [1.0, 0.78, 0.42],
+export const COLORS = {
+  skyTop: [14, 22, 58],
+  skyMid: [46, 78, 138],
+  horizon: [196, 168, 186],
+  deep: [10, 16, 38],
+  fog: [156, 178, 208],
 };

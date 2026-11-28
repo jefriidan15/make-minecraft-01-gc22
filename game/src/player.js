@@ -1,111 +1,133 @@
-// The skyfaller's body: an axis-aligned box that walks the isles with its own small physics. The
-// only unusual part is that gravity has a sign, so the same code that lands you on a hilltop lands
-// you on the underside of the isle overhead when gravity turns over.
-import { PLAYER, WORLD } from './config.js';
+// The explorer's body: a small axis-aligned box that walks, jumps and — when the isles turn over —
+// falls the other way. Gravity is a single sign (`pull`: 1 pulls down, -1 pulls up) that the rules
+// flip every 30 seconds; collision and jumping are written against that sign, so nothing else has to
+// know which way is down.
+import { BODY, BLOCK, MOVE } from './config.js';
 
-export function createPlayer(world) {
-  const body = {
-    x: 26.5, y: 34, z: 26.5,
-    vx: 0, vy: 0, vz: 0,
+const EPS = 1e-4;
+
+export function createPlayer() {
+  return {
+    pos: { x: 48.5, y: 40, z: 48.5 },
+    vel: { x: 0, y: 0, z: 0 },
     grounded: false,
-    halfWidth: PLAYER.halfWidth,
-    height: PLAYER.height,
+    pull: 1,
+    walkTime: 0,
+    spawn: { x: 48.5, y: 40, z: 48.5 },
   };
+}
 
-  function reset(x, y, z) {
-    body.x = x; body.y = y; body.z = z;
-    body.vx = 0; body.vy = 0; body.vz = 0;
-    body.grounded = false;
-  }
+function solidAt(world, x, y, z) {
+  return world.get(Math.floor(x), Math.floor(y), Math.floor(z)) !== BLOCK.AIR;
+}
 
-  /** Does a box with its feet at (px, py, pz) touch any solid block? */
-  function overlapsAt(px, py, pz) {
-    const hw = body.halfWidth;
-    const minX = Math.floor(px - hw + 0.0001);
-    const maxX = Math.floor(px + hw - 0.0001);
-    const minY = Math.floor(py + 0.0001);
-    const maxY = Math.floor(py + body.height - 0.0001);
-    const minZ = Math.floor(pz - hw + 0.0001);
-    const maxZ = Math.floor(pz + hw - 0.0001);
-    for (let y = minY; y <= maxY; y += 1) {
-      for (let z = minZ; z <= maxZ; z += 1) {
-        for (let x = minX; x <= maxX; x += 1) {
-          if (world.solid(x, y, z)) return true;
-        }
+/** Does the body's box overlap any solid block at its current position? */
+function overlapping(world, pos, shiftY = 0) {
+  const hw = BODY.half;
+  const hh = BODY.halfHeight;
+  const minX = Math.floor(pos.x - hw);
+  const maxX = Math.floor(pos.x + hw);
+  const minY = Math.floor(pos.y + shiftY - hh);
+  const maxY = Math.floor(pos.y + shiftY + hh);
+  const minZ = Math.floor(pos.z - hw);
+  const maxZ = Math.floor(pos.z + hw);
+  for (let y = minY; y <= maxY; y += 1) {
+    for (let z = minZ; z <= maxZ; z += 1) {
+      for (let x = minX; x <= maxX; x += 1) {
+        if (world.get(x, y, z) !== BLOCK.AIR) return true;
       }
     }
-    return false;
   }
+  return false;
+}
 
-  function overlaps() {
-    return overlapsAt(body.x, body.y, body.z);
-  }
-
-  /** Move one axis by `delta`, stopping against geometry. Returns true when it collided. */
-  function tryAxis(axis, delta) {
-    if (delta === 0) return false;
-    const before = body[axis];
-    body[axis] = before + delta;
-    if (!overlaps()) return false;
-    let lo = 0, hi = 1;
-    for (let i = 0; i < 8; i += 1) {
-      const mid = (lo + hi) / 2;
-      body[axis] = before + delta * mid;
-      if (overlaps()) hi = mid;
-      else lo = mid;
+/** Move along one axis in small steps, stopping at the first solid block. */
+function moveAxis(world, pos, axis, amount) {
+  const hw = BODY.half;
+  const hh = BODY.halfHeight;
+  let left = amount;
+  const direction = Math.sign(amount);
+  while (Math.abs(left) > EPS) {
+    const step = direction * Math.min(Math.abs(left), 0.3);
+    pos[axis] += step;
+    left -= step;
+    if (!overlapping(world, pos)) continue;
+    if (axis === 'y') {
+      pos.y = step > 0 ? Math.floor(pos.y + hh) - hh - EPS : Math.floor(pos.y - hh) + 1 + hh + EPS;
+      return true;
     }
-    body[axis] = before + delta * lo;
+    if (axis === 'x') {
+      pos.x = step > 0 ? Math.floor(pos.x + hw) - hw - EPS : Math.floor(pos.x - hw) + 1 + hw + EPS;
+      return true;
+    }
+    pos.z = step > 0 ? Math.floor(pos.z + hw) - hw - EPS : Math.floor(pos.z - hw) + 1 + hw + EPS;
     return true;
   }
+  return false;
+}
 
-  /** The block the feet rest on — or the head, when gravity points up. */
-  function supportCell(gravityDir = 1) {
-    const x = Math.floor(body.x);
-    const z = Math.floor(body.z);
-    const y = gravityDir > 0 ? Math.floor(body.y) - 1 : Math.floor(body.y + body.height);
-    return { x, y, z };
+/** Put the body on top of the highest solid block near a spot. */
+export function placeAtSpawn(world, player, x, z, fromY = 60) {
+  let y = fromY;
+  while (y > 0 && world.get(Math.floor(x), y, Math.floor(z)) === BLOCK.AIR) y -= 1;
+  player.pos.x = x;
+  player.pos.z = z;
+  player.pos.y = y + 1 + BODY.halfHeight + 0.01;
+  player.spawn = { x, y: player.pos.y, z };
+  player.vel.x = 0;
+  player.vel.y = 0;
+  player.vel.z = 0;
+  player.grounded = true;
+}
+
+/**
+ * Advance the body one fixed step. `controls` carries the walk axes in camera space, whether jump
+ * is held, and the yaw the camera is looking along.
+ */
+export function stepPlayer(world, player, dt, controls, pull) {
+  player.pull = pull;
+  const sin = Math.sin(controls.yaw);
+  const cos = Math.cos(controls.yaw);
+  let wishX = sin * controls.forward + cos * controls.strafe;
+  let wishZ = cos * controls.forward - sin * controls.strafe;
+  const wishLen = Math.hypot(wishX, wishZ);
+  if (wishLen > 1) {
+    wishX /= wishLen;
+    wishZ /= wishLen;
+  }
+  const speed = MOVE.walk;
+  const targetX = wishX * speed;
+  const targetZ = wishZ * speed;
+  const accel = (player.grounded ? MOVE.accel : MOVE.airAccel) * dt;
+
+  const dx = targetX - player.vel.x;
+  const dz = targetZ - player.vel.z;
+  player.vel.x += Math.max(-accel, Math.min(accel, dx));
+  player.vel.z += Math.max(-accel, Math.min(accel, dz));
+  if (wishLen < 0.01 && player.grounded) {
+    const drag = MOVE.friction * dt;
+    player.vel.x *= Math.max(0, 1 - drag);
+    player.vel.z *= Math.max(0, 1 - drag);
   }
 
-  /** True when the cell under the feet (in gravity's sense) is solid. */
-  function supported(gravityDir) {
-    if (gravityDir > 0) return world.solid(Math.floor(body.x), Math.floor(body.y - 0.06), Math.floor(body.z));
-    return world.solid(Math.floor(body.x), Math.floor(body.y + body.height + 0.06), Math.floor(body.z));
+  if (controls.jump && player.grounded) {
+    player.vel.y = pull * MOVE.jump;
+    player.grounded = false;
   }
 
-  /**
-   * One physics step. `wishX`/`wishZ` are a world-space direction of at most length 1, `jump` asks
-   * for a hop, and `gravityDir` is +1 for ordinary gravity and -1 when it has flipped.
-   * Returns 'fell' once the body has left the world's airspace.
-   */
-  function step(dt, controls, gravityDir) {
-    const accel = body.grounded ? 17 : 5;
-    const wishX = controls.wishX * PLAYER.speed;
-    const wishZ = controls.wishZ * PLAYER.speed;
-    body.vx += (wishX - body.vx) * Math.min(1, accel * dt);
-    body.vz += (wishZ - body.vz) * Math.min(1, accel * dt);
+  player.vel.y -= pull * MOVE.gravity * dt;
+  player.vel.y = Math.max(-MOVE.maxFall, Math.min(MOVE.maxFall, player.vel.y));
 
-    body.vy -= gravityDir * PLAYER.gravity * dt;
-    if (body.vy > 34) body.vy = 34;
-    if (body.vy < -34) body.vy = -34;
-    if (controls.jump && body.grounded) {
-      body.vy = -gravityDir * PLAYER.jump;
-      body.grounded = false;
-    }
+  moveAxis(world, player.pos, 'x', player.vel.x * dt);
+  moveAxis(world, player.pos, 'z', player.vel.z * dt);
+  const hitY = moveAxis(world, player.pos, 'y', player.vel.y * dt);
+  if (hitY) player.vel.y = 0;
 
-    tryAxis('x', body.vx * dt);
-    tryAxis('z', body.vz * dt);
-    const hitY = tryAxis('y', body.vy * dt);
-    body.grounded = hitY && Math.sign(body.vy) === -gravityDir;
-    if (hitY) body.vy = 0;
-
-    if (body.y < -14 || body.y > WORLD.y + 14) return 'fell';
-    return 'ok';
+  // Grounded means a solid block touching the feet, whichever way gravity points.
+  const probe = pull > 0 ? -0.03 : 0.03;
+  player.grounded = overlapping(world, player.pos, probe);
+  if (player.grounded && Math.abs(player.vel.y) < 0.6) {
+    player.vel.y = 0;
+    player.walkTime += dt * Math.min(1, Math.abs(player.vel.x) + Math.abs(player.vel.z));
   }
-
-  /** Where the eyes sit: near the top of the body whether it walks a floor or a ceiling. */
-  function eyeY() {
-    return body.y + PLAYER.eye;
-  }
-
-  return { body, reset, step, overlapAt: overlapsAt, overlaps, supportCell, supported, eyeY };
 }

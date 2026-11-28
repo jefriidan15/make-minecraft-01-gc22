@@ -1,144 +1,111 @@
-// The DOM half of the interface: shard pips, the gravity-flip countdown, the score line, the
-// hotbar and the title / pause / end cards. Nothing here draws the game; it only tells the player
-// what the numbers are and which way the world is pointing.
-import { BLOCKS, HOTBAR, SHARD_COUNT } from './config.js';
+// The DOM layer: shard count, flip countdown, hotbar, score, title, pause and the win/lose screens.
+// Nothing here draws the world; it only reads the rule state and puts numbers and classes on screen.
+import { FLIP_SECONDS, HOTBAR, KINDS } from './config.js';
+import { MODE } from './game.js';
 
-const rgb = (c) => `rgb(${Math.round(c[0] * 255)}, ${Math.round(c[1] * 255)}, ${Math.round(c[2] * 255)})`;
+const formatTime = (seconds) => {
+  const total = Math.max(0, Math.floor(seconds));
+  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+};
 
-function clock(seconds) {
-  const whole = Math.max(0, Math.floor(seconds));
-  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
-}
+const hex = (rgb) => `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
 
 export function createHud() {
-  const hud = document.getElementById('hud');
-  const shardPips = Array.from(document.querySelectorAll('#shardRow .shard-pip'));
-  const shardCount = document.getElementById('shardCount');
-  const flipPanel = document.getElementById('flipPanel');
-  const flipFill = document.getElementById('flipFill');
-  const flipClock = document.getElementById('flipClock');
-  const gravityTag = document.getElementById('gravityTag');
-  const scoreText = document.getElementById('scoreText');
-  const clockText = document.getElementById('clockText');
-  const toastEl = document.getElementById('toast');
-  const hotbar = document.getElementById('hotbar');
-  const titleScreen = document.getElementById('titleScreen');
-  const endScreen = document.getElementById('endScreen');
-  const pauseScreen = document.getElementById('pauseScreen');
-  const flipFlash = document.getElementById('flipFlash');
-  const endKicker = document.getElementById('endKicker');
-  const endTitle = document.getElementById('endTitle');
-  const endReason = document.getElementById('endReason');
-  const endShards = document.getElementById('endShards');
-  const endScore = document.getElementById('endScore');
-  const endMined = document.getElementById('endMined');
-  const endTime = document.getElementById('endTime');
+  const el = {
+    hud: document.getElementById('hud'),
+    dots: Array.from(document.querySelectorAll('#shardDots i')),
+    count: document.querySelector('#shardCount b'),
+    flipTime: document.getElementById('flipTime'),
+    flipBar: document.querySelector('#flipBar span'),
+    gravity: document.getElementById('gravityTag'),
+    viewName: document.getElementById('viewName'),
+    pos: document.getElementById('posReadout'),
+    hotbar: document.getElementById('hotbar'),
+    toast: document.getElementById('toast'),
+    crosshair: document.getElementById('crosshair'),
+    title: document.getElementById('title'),
+    over: document.getElementById('over'),
+    overTitle: document.getElementById('overTitle'),
+    overLine: document.getElementById('overLine'),
+    overDetail: document.getElementById('overDetail'),
+    pause: document.getElementById('pause'),
+    banner: document.getElementById('flipBanner'),
+    flash: document.getElementById('flash'),
+  };
 
-  const slots = HOTBAR.map((id, i) => {
+  const slots = HOTBAR.map((id, index) => {
+    const kind = KINDS[id];
     const slot = document.createElement('div');
     slot.className = 'slot';
-    const key = document.createElement('span');
-    key.className = 'key';
-    key.textContent = String(i + 1);
-    const swatch = document.createElement('span');
-    swatch.className = 'swatch';
-    swatch.style.background = rgb(BLOCKS[id].colors.top);
-    swatch.style.boxShadow = `inset 0 -7px 0 ${rgb(BLOCKS[id].colors.side)}`;
-    const num = document.createElement('span');
-    num.className = 'num';
-    slot.append(key, swatch, num);
-    hotbar.append(slot);
-    return { id, slot, num };
+    slot.innerHTML = `<span class="key">${index + 1}</span><span class="count">0</span>`
+      + `<div class="swatch" style="background:${hex(kind.base)};box-shadow:inset 0 0 0 2px ${hex(kind.band)}33"></div>`
+      + `<div class="name">${kind.name}</div>`;
+    el.hotbar.appendChild(slot);
+    return slot;
   });
 
-  let toastTimer = 0;
-  const hudState = { shown: false };
+  let lastFlips = 0;
+  let lastMode = null;
 
-  function setShardDisplay(count) {
-    shardPips.forEach((pip, i) => pip.classList.toggle('taken', i < count));
-    shardCount.textContent = `${count} / ${SHARD_COUNT}`;
+  function cue() {
+    el.banner.classList.remove('on');
+    el.flash.classList.remove('on');
+    // Force the CSS animations to restart even when they fired a moment ago.
+    void el.banner.offsetWidth;
+    el.banner.classList.add('on');
+    el.flash.classList.add('on');
   }
 
-  function update(run, shardTotal) {
-    setShardDisplay(shardTotal);
-    const fraction = Math.max(0, Math.min(1, run.flipTimer / run.flipPeriod));
-    flipFill.style.width = `${fraction * 100}%`;
-    flipClock.textContent = clock(run.flipTimer);
-    const warning = run.flipTimer <= 6 && run.mode === 'play';
-    flipPanel.classList.toggle('warning', warning);
-    const flipped = run.gravityDir < 0;
-    gravityTag.textContent = flipped ? 'GRAVITY: UP' : 'GRAVITY: DOWN';
-    gravityTag.classList.toggle('flipped', flipped);
-    scoreText.textContent = `SCORE ${run.score}`;
-    clockText.textContent = clock(run.time);
-    for (const { id, slot, num } of slots) {
-      const count = run.inventory[id] ?? 0;
-      num.textContent = String(count);
-      slot.classList.toggle('empty', count <= 0);
+  function update(game) {
+    const run = game.run;
+    const playing = run.mode === MODE.PLAY || run.mode === MODE.PAUSED;
+    el.hud.classList.toggle('on', playing);
+    el.title.classList.toggle('hidden', run.mode !== MODE.TITLE);
+    el.over.classList.toggle('hidden', run.mode !== MODE.WON && run.mode !== MODE.LOST);
+    el.pause.classList.toggle('hidden', run.mode !== MODE.PAUSED);
+    el.crosshair.classList.toggle('gone', !playing || run.view === 'third');
+
+    el.dots.forEach((dot, i) => dot.classList.toggle('lit', i < run.shards));
+    el.count.textContent = String(run.shards);
+
+    const left = Math.max(0, run.flipIn);
+    el.flipTime.textContent = `${left.toFixed(1)}s`;
+    el.flipTime.classList.toggle('soon', left < 5);
+    el.flipBar.style.width = `${Math.min(100, (left / FLIP_SECONDS) * 100)}%`;
+    el.gravity.textContent = run.pull > 0 ? 'GRAVITY PULLS DOWN' : 'GRAVITY PULLS UP — FALL UP';
+    el.gravity.style.color = run.pull > 0 ? 'var(--cyan)' : 'var(--gold)';
+
+    el.viewName.textContent = run.view === 'third' ? 'THIRD PERSON' : 'FIRST PERSON';
+    el.pos.textContent = `x ${Math.round(game.player.pos.x)} · y ${Math.round(game.player.pos.y)} · z ${Math.round(game.player.pos.z)}`;
+
+    slots.forEach((slot, i) => {
+      slot.classList.toggle('on', i === run.slot);
+      slot.querySelector('.count').textContent = String(run.counts[HOTBAR[i]] ?? 0);
+    });
+
+    if (run.messageTime > 0) {
+      el.toast.textContent = run.message;
+      el.toast.classList.add('on');
+    } else {
+      el.toast.classList.remove('on');
     }
-    slots.forEach((entry, i) => entry.slot.classList.toggle('active', i === run.slot));
-    if (toastTimer > 0) {
-      toastTimer -= 1 / 60;
-      if (toastTimer <= 0) toastEl.classList.remove('show');
+
+    if (run.flips > lastFlips && run.mode === MODE.PLAY) cue();
+    lastFlips = run.flips;
+
+    if (run.mode !== lastMode) {
+      lastMode = run.mode;
+      if (run.mode === MODE.WON) {
+        el.overTitle.textContent = 'ALL SHARDS FOUND';
+        el.overLine.textContent = 'The isles are yours.';
+        el.overDetail.textContent = `6 / 6 star shards · ${formatTime(run.time)} · ${run.flips} flips survived`;
+      } else if (run.mode === MODE.LOST) {
+        el.overTitle.textContent = 'LOST TO THE SKY';
+        el.overLine.textContent = run.cause || 'You fell off the world.';
+        el.overDetail.textContent = `${run.shards} / 6 star shards · ${formatTime(run.time)} · gravity keeps turning`;
+      }
     }
   }
 
-  return {
-    update,
-    setShardDisplay,
-    /** A short line of feedback above the hotbar. */
-    toast(text, seconds = 2.4) {
-      toastEl.textContent = text;
-      toastEl.classList.add('show');
-      toastTimer = seconds;
-    },
-    /** The full-screen cue + sound moment when gravity turns over. */
-    flipCue() {
-      flipFlash.classList.remove('cue');
-      // Restart the CSS animation even if a flip just happened.
-      void flipFlash.offsetWidth;
-      flipFlash.classList.add('cue');
-    },
-    showTitle() {
-      titleScreen.classList.remove('hidden');
-      endScreen.classList.add('hidden');
-      pauseScreen.classList.add('hidden');
-      hud.classList.add('hidden');
-      hudState.shown = false;
-    },
-    showGame() {
-      titleScreen.classList.add('hidden');
-      endScreen.classList.add('hidden');
-      pauseScreen.classList.add('hidden');
-      hud.classList.remove('hidden');
-      hudState.shown = true;
-    },
-    showPause() {
-      pauseScreen.classList.remove('hidden');
-    },
-    hidePause() {
-      pauseScreen.classList.add('hidden');
-    },
-    showEnd(kind, run, shardTotal) {
-      const won = kind === 'won';
-      endKicker.textContent = won ? 'Run Complete' : 'Run Over';
-      endTitle.textContent = won ? 'All Shards Gathered' : 'Lost to the Void';
-      endTitle.classList.toggle('win', won);
-      endReason.textContent = won
-        ? 'The six star shards are yours, plucked from the isles and their underside alike.'
-        : run.endReason || 'You fell clear of the isles into the deep sky.';
-      endShards.textContent = `${shardTotal} / ${SHARD_COUNT}`;
-      endScore.textContent = String(run.score);
-      endMined.textContent = String(run.mined);
-      endTime.textContent = clock(run.time);
-      titleScreen.classList.add('hidden');
-      endScreen.classList.remove('hidden');
-      hud.classList.add('hidden');
-      pauseScreen.classList.add('hidden');
-    },
-    hideEnd() {
-      endScreen.classList.add('hidden');
-    },
-    get shown() { return hudState.shown; },
-  };
+  return { update, cue };
 }

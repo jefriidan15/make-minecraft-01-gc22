@@ -1,76 +1,117 @@
-// The mesher: walks the voxel grid and emits only the block faces that touch open air, as one
-// interleaved triangle soup (position, normal, colour). Each face is shaded and every block gets a
-// small deterministic colour jitter, which is what gives the isles their hand-set look without a
-// single texture file.
-import { AIR, BLOCKS } from './config.js';
+// Turns the voxel grid into triangles. One buffer per 16×16×16 chunk, rebuilt only when something
+// in it changes. Each vertex carries position, atlas UV and a baked light value (face direction
+// times a corner shadow), so the fragment shader only needs a texture and a fog mix.
+import { BLOCK, WORLD } from './config.js';
+import { ATLAS_SIZE, TILE_SIZE, tileFor } from './textures.js';
 
-/** The six faces, each with its normal, its four corners (counter-clockwise from outside) and its shade. */
+const FACE_TOP = 0;
+const FACE_SIDE = 1;
+const FACE_BOTTOM = 2;
+const C = WORLD.chunk;
+const UV_SPAN = TILE_SIZE / ATLAS_SIZE;
+const UV_INSET = 0.0016;
+
+// Direction, face kind, base shade and the four corners (block-local position + uv corner).
 const FACES = [
-  { n: [1, 0, 0], corners: [[1, 1, 0], [1, 1, 1], [1, 0, 1], [1, 0, 0]], shade: 0.86, top: false },
-  { n: [-1, 0, 0], corners: [[0, 1, 1], [0, 1, 0], [0, 0, 0], [0, 0, 1]], shade: 0.78, top: false },
-  { n: [0, 1, 0], corners: [[0, 1, 1], [1, 1, 1], [1, 1, 0], [0, 1, 0]], shade: 1.00, top: true },
-  { n: [0, -1, 0], corners: [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]], shade: 0.62, top: false },
-  { n: [0, 0, 1], corners: [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]], shade: 0.94, top: false },
-  { n: [0, 0, -1], corners: [[0, 1, 0], [1, 1, 0], [1, 0, 0], [0, 0, 0]], shade: 0.72, top: false },
+  {
+    n: [0, 1, 0], face: FACE_TOP, shade: 1.0,
+    verts: [[0, 1, 0, 0, 1], [0, 1, 1, 0, 0], [1, 1, 1, 1, 0], [1, 1, 0, 1, 1]],
+  },
+  {
+    n: [0, -1, 0], face: FACE_BOTTOM, shade: 0.64,
+    verts: [[0, 0, 1, 0, 0], [0, 0, 0, 0, 1], [1, 0, 0, 1, 1], [1, 0, 1, 1, 0]],
+  },
+  {
+    n: [1, 0, 0], face: FACE_SIDE, shade: 0.86,
+    verts: [[1, 0, 1, 0, 1], [1, 1, 1, 0, 0], [1, 1, 0, 1, 0], [1, 0, 0, 1, 1]],
+  },
+  {
+    n: [-1, 0, 0], face: FACE_SIDE, shade: 0.74,
+    verts: [[0, 0, 0, 0, 1], [0, 1, 0, 0, 0], [0, 1, 1, 1, 0], [0, 0, 1, 1, 1]],
+  },
+  {
+    n: [0, 0, 1], face: FACE_SIDE, shade: 0.94,
+    verts: [[0, 0, 1, 0, 1], [1, 0, 1, 1, 1], [1, 1, 1, 1, 0], [0, 1, 1, 0, 0]],
+  },
+  {
+    n: [0, 0, -1], face: FACE_SIDE, shade: 0.8,
+    verts: [[1, 0, 0, 0, 1], [0, 0, 0, 1, 1], [0, 1, 0, 1, 0], [1, 1, 0, 0, 0]],
+  },
 ];
 
-/** A stable 0.94–1.06 brightness per block, from its coordinates. */
-function jitter(x, y, z) {
-  let h = Math.imul(x * 374761393 + y * 668265263 + z * 2147483647, 1274126177);
-  h = (h ^ (h >>> 13)) >>> 0;
-  return 0.94 + (h % 1000) / 1000 * 0.12;
+const AO_STEPS = [1, 0.83, 0.69, 0.56];
+
+function tileUVs(tile) {
+  const col = tile % (ATLAS_SIZE / TILE_SIZE);
+  const row = Math.floor(tile / (ATLAS_SIZE / TILE_SIZE));
+  const u0 = col * UV_SPAN + UV_INSET;
+  const v0 = row * UV_SPAN + UV_INSET;
+  return { u0, v0, span: UV_SPAN - UV_INSET * 2 };
 }
 
 /**
- * Build the mesh of every solid block in `world`. Returns the interleaved vertex data and the
- * vertex count; the renderer uploads it whenever the world's version changes.
+ * The vertex data for one chunk, or an empty array when it holds only air.
+ * Layout: x, y, z, u, v, light — six floats a vertex, six vertices a quad.
  */
-export function buildMesh(world) {
-  let capacity = 1 << 16;
-  let data = new Float32Array(capacity);
-  let count = 0;
+export function buildChunkMesh(world, cx, cy, cz) {
+  const verts = [];
+  const baseX = cx * C;
+  const baseY = cy * C;
+  const baseZ = cz * C;
+  const solid = (x, y, z) => world.get(x, y, z) !== BLOCK.AIR;
 
-  function push(x, y, z, nx, ny, nz, r, g, b) {
-    if (count + 9 > capacity) {
-      capacity *= 2;
-      const grown = new Float32Array(capacity);
-      grown.set(data);
-      data = grown;
-    }
-    const at = count;
-    data[at] = x; data[at + 1] = y; data[at + 2] = z;
-    data[at + 3] = nx; data[at + 4] = ny; data[at + 5] = nz;
-    data[at + 6] = r; data[at + 7] = g; data[at + 8] = b;
-    count += 9;
-  }
+  for (let y = 0; y < C; y += 1) {
+    const wy = baseY + y;
+    for (let z = 0; z < C; z += 1) {
+      const wz = baseZ + z;
+      for (let x = 0; x < C; x += 1) {
+        const wx = baseX + x;
+        const id = world.get(wx, wy, wz);
+        if (id === BLOCK.AIR) continue;
+        const cracked = world.isCracked(wx, wy, wz);
 
-  const { sizeX, sizeY, sizeZ, cells } = world;
-  for (let y = 0; y < sizeY; y += 1) {
-    for (let z = 0; z < sizeZ; z += 1) {
-      for (let x = 0; x < sizeX; x += 1) {
-        const id = cells[(y * sizeZ + z) * sizeX + x];
-        if (id === AIR) continue;
-        const block = BLOCKS[id];
-        if (!block.solid) continue;
-        const tint = jitter(x, y, z);
-        for (let f = 0; f < 6; f += 1) {
-          const face = FACES[f];
-          const nx = x + face.n[0], ny = y + face.n[1], nz = z + face.n[2];
-          const neighbour = nx >= 0 && ny >= 0 && nz >= 0 && nx < sizeX && ny < sizeY && nz < sizeZ
-            ? cells[(ny * sizeZ + nz) * sizeX + nx]
-            : AIR;
-          if (neighbour !== AIR && BLOCKS[neighbour].solid) continue;
-          const palette = face.top ? block.colors.top : face.n[1] < 0 ? block.colors.bottom : block.colors.side;
-          const light = face.shade * tint;
-          const r = palette[0] * light, g = palette[1] * light, b = palette[2] * light;
-          const c = face.corners;
-          for (const tri of [0, 1, 2, 0, 2, 3]) {
-            const corner = c[tri];
-            push(x + corner[0], y + corner[1], z + corner[2], face.n[0], face.n[1], face.n[2], r, g, b);
+        for (const face of FACES) {
+          const nx = wx + face.n[0];
+          const ny = wy + face.n[1];
+          const nz = wz + face.n[2];
+          if (solid(nx, ny, nz)) continue;
+
+          const tile = tileFor(id, face.face, cracked);
+          const { u0, v0, span } = tileUVs(tile);
+          const axis = face.n[0] !== 0 ? 0 : face.n[1] !== 0 ? 1 : 2;
+          const others = [0, 1, 2].filter((a) => a !== axis);
+          const t1 = others[0];
+          const t2 = others[1];
+          const lit = [];
+          for (const v of face.verts) {
+            const s1 = v[t1] * 2 - 1;
+            const s2 = v[t2] * 2 - 1;
+            const o1 = [0, 0, 0];
+            const o2 = [0, 0, 0];
+            const o3 = [0, 0, 0];
+            for (let a = 0; a < 3; a += 1) {
+              o1[a] = face.n[a] + (a === t1 ? s1 : 0);
+              o2[a] = face.n[a] + (a === t2 ? s2 : 0);
+              o3[a] = face.n[a] + (a === t1 ? s1 : 0) + (a === t2 ? s2 : 0);
+            }
+            const a1 = solid(wx + o1[0], wy + o1[1], wz + o1[2]);
+            const a2 = solid(wx + o2[0], wy + o2[1], wz + o2[2]);
+            const corner = solid(wx + o3[0], wy + o3[1], wz + o3[2]);
+            const level = a1 && a2 ? 3 : (a1 ? 1 : 0) + (a2 ? 1 : 0) + (corner ? 1 : 0);
+            lit.push(face.shade * AO_STEPS[level]);
+          }
+
+          const uv = face.verts.map((v) => [u0 + v[3] * span, v0 + (1 - v[4]) * span]);
+          const order = [0, 1, 2, 0, 2, 3];
+          for (const i of order) {
+            const v = face.verts[i];
+            verts.push(wx + v[0], wy + v[1], wz + v[2], uv[i][0], uv[i][1], lit[i]);
           }
         }
       }
     }
   }
-  return { data, count };
+  return new Float32Array(verts);
 }
+
+export const CHUNK_FLOATS = 6;
