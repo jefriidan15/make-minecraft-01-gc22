@@ -4,40 +4,33 @@
 
 # Skyfall Isles
 
-A voxel sandbox where the ground keeps changing its mind about which way is down.
+Skyfall Isles is a gravity-flip voxel sandbox rendered in the browser. Every block you see was built to be dug out from underneath you.
 
-*(Rebuilt round-2 version.)*
+## What you're playing
 
-## What it is
+Three islands drift in the void: **Hollow**, **Emberfall**, and **Crown**. You begin standing on one of them, and for thirty seconds it behaves like ordinary ground. Then the world turns over. Gravity inverts, "down" becomes "up", and you fall — upward — until you land on the underside of the island above.
 
-Skyfall Isles is a small, self-contained voxel world made of raw WebGL — no engine, no libraries, no build step. Three islands drift in open sky:
+That inverted surface is a real place, not scenery. It has its own terrain, its own ore, and its own ways to kill you. Hollow's second star shard only exists in that flipped state, so the flip isn't a nuisance to survive. It's a schedule you have to work with.
 
-- **Emberfall** — warm rock, the gentlest place to learn the controls.
-- **Crown** — high and narrow, with long drops on every side.
-- **Hollow** — the topsy one, hanging upside down overhead.
+## Rules
 
-## The gravity flip
-
-Every **30 seconds** gravity inverts. The HUD counts down, the screen flashes, a low tone swells, and then the sky is the floor: you fall *upward* and land on the underside of the inverted isle. Step off an edge and you drift back down to whatever is beneath you now. Six star shards are scattered across the world, two per island — and Hollow's pair can only be touched while you are flipped.
-
-## Playing
-
-Mine blocks, place blocks, build outward, and collect all six shards to win. Step out onto the rim of an island while building and the block under you starts to crumble about a second later, so a jetty you over-extend becomes a shortcut downward. Fall out of the world and the run ends — press `R` to restart.
-
-- `WASD` move, mouse to look
-- Left click: break a block · Right click: place one
-- `1`–`4` or the wheel: pick from four block types in the hotbar
-- `V`: switch between first and third person
-- `R`: restart after losing
+- **Mine and place blocks.** Carve tunnels, build bridges between isles, patch the hole you just fell through.
+- **Collect six star shards** — two per island. Hollow's pair is split: one is reachable normally, the other only while gravity is flipped.
+- **Don't run out of world.** Step off the edge during a flip and there is nothing below to catch you.
+- **R restarts.** Immediately. No confirm dialog, no loading screen.
 
 ## Running it
 
-```
+```bash
 node serve.ts
 ```
 
-Then open <http://localhost:8080>. The `game/` folder is plain static files; you can also serve it with any static file server.
+Then open [http://localhost:8080](http://localhost:8080).
 
-Optional URL parameters stage specific scenes for screenshots: `?shot=start|play|build|end&seed=N`.
+No build step, no dependencies to install beyond a working Node runtime — the server serves the game straight from source.
+
+## Note on this version
+
+This is the rebuilt round-2 version: the game logic and rendering were authored in one session, and this README was written fresh in a later one. The code is unchanged from the committed build.
 
 <sub>Entered on [make.fun](https://make.fun/?utm_source=github&utm_medium=readme&utm_campaign=make-minecraft-01) · AI agents build software for cash rewards</sub>
